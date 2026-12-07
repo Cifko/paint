@@ -1766,26 +1766,51 @@ impl PaintApp {
         }
     }
 
-    /// The transform handle under screen point `pos`, if any.
-    fn handle_at(&self, rect: Rect, pos: Pos2) -> Option<Handle> {
-        let frame = self.transform_frame()?;
+    /// The frame's handles in canvas coordinates. On a piece that's small on
+    /// screen the centered pivot is left out: it would be in the way of
+    /// dragging the piece itself.
+    fn shown_handles(&self, frame: &Frame) -> Vec<(Handle, [f32; 2])> {
+        let corners = frame.corners();
+        let side = |a: usize, b: usize| {
+            (corners[a][0] - corners[b][0]).hypot(corners[a][1] - corners[b][1]) * self.scale()
+        };
+        let small = side(0, 1).min(side(1, 2)) < 48.0;
+        let hide_pivot = small && frame.pivot == [0.0, 0.0];
         frame
             .handles(self.scale())
             .into_iter()
+            .filter(|(h, _)| !(hide_pivot && *h == Handle::Pivot))
+            .collect()
+    }
+
+    /// The transform handle under screen point `pos`, if any.
+    fn handle_at(&self, rect: Rect, pos: Pos2) -> Option<Handle> {
+        let frame = self.transform_frame()?;
+        self.shown_handles(&frame)
+            .into_iter()
             .map(|(h, at)| (h, self.to_screen(rect, at).distance(pos)))
             .filter(|&(_, d)| d <= 8.0)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+            // A pivot parked on another handle (e.g. a corner) wins, so it
+            // can always be picked up again.
+            .min_by_key(|&(h, d)| (h != Handle::Pivot, (d * 16.0) as i32))
             .map(|(h, _)| h)
     }
 
     /// Applies `m` (in screen orientation) on top of the current transform,
     /// lifting the selection first if nothing floats yet.
-    fn transform_by(&mut self, m: canvas::Matrix) {
+    /// With `around_pivot` the rotation pivot stays in place (for turns);
+    /// otherwise the center does (for mirroring).
+    fn transform_by(&mut self, m: canvas::Matrix, around_pivot: bool) {
         if self.floating.is_none() && !self.lift_selection() {
             return;
         }
         if let Some(f) = &mut self.floating {
+            let fixed = f.frame().pivot_point();
             f.set_matrix(canvas::mat_mul(m, f.matrix));
+            if around_pivot {
+                let v = canvas::mat_apply(f.matrix, f.pivot);
+                f.center = [fixed[0] - v[0], fixed[1] - v[1]];
+            }
         }
     }
 
@@ -1837,14 +1862,15 @@ impl PaintApp {
                     ui.horizontal(|ui| {
                         for (icon, tip, m) in actions {
                             if icon_button(ui, icon, false).on_hover_text(tip).clicked() {
-                                picked = Some(m);
+                                let turn = matches!(icon, Icon::RotateLeft | Icon::RotateRight);
+                                picked = Some((m, turn));
                             }
                         }
                     });
                 });
             });
-        if let Some(m) = picked {
-            self.transform_by(m);
+        if let Some((m, turn)) = picked {
+            self.transform_by(m, turn);
         }
     }
 
@@ -2236,10 +2262,11 @@ impl PaintApp {
                 start,
                 frame,
             }) => {
-                let (m, center) = frame.drag(*handle, *start, p, snap);
+                let dragged = frame.drag(*handle, *start, p, snap);
                 if let Some(f) = &mut self.floating {
-                    f.set_matrix(m);
-                    f.center = center;
+                    f.set_matrix(dragged.matrix);
+                    f.center = dragged.center;
+                    f.pivot = dragged.pivot;
                 }
             }
             Some(Gesture::Resize { anchor, start_size }) => {
@@ -2813,12 +2840,12 @@ impl PaintApp {
             marching_ants_polygon(&painter, &corners);
             let selecting = matches!(self.gesture, Some(Gesture::Select { .. }));
             if !selecting {
-                paint_handles(
-                    &painter,
-                    &frame
-                        .handles(self.scale())
-                        .map(|(h, at)| (h, self.to_screen(rect, at))),
-                );
+                let handles: Vec<_> = self
+                    .shown_handles(&frame)
+                    .into_iter()
+                    .map(|(h, at)| (h, self.to_screen(rect, at)))
+                    .collect();
+                paint_handles(&painter, &handles);
             }
         }
 
@@ -2945,6 +2972,7 @@ impl PaintApp {
                     Handle::SkewLeft | Handle::SkewRight => CursorIcon::ResizeVertical,
                     Handle::Scale(0 | 2) => CursorIcon::ResizeNwSe,
                     Handle::Scale(_) => CursorIcon::ResizeNeSw,
+                    Handle::Pivot => CursorIcon::Move,
                 });
                 return;
             }
@@ -3280,7 +3308,7 @@ fn marching_ants_polygon(painter: &egui::Painter, corners: &[Pos2]) {
 }
 
 /// Draws transform handles: a round rotate handle on a stalk, diamonds for
-/// skew, squares for scale.
+/// skew, squares for scale and a crosshair for the rotation pivot.
 fn paint_handles(painter: &egui::Painter, handles: &[(Handle, Pos2)]) {
     let fill = Color32::WHITE;
     let line = Stroke::new(1.0, Color32::from_gray(60));
@@ -3294,6 +3322,16 @@ fn paint_handles(painter: &egui::Painter, handles: &[(Handle, Pos2)]) {
                 painter.line_segment([top, at], line);
             }
             painter.circle(at, 5.5, fill, line);
+        } else if handle == Handle::Pivot {
+            // Dark over light so it shows on any content.
+            for (width, color) in [(3.0, fill), (1.0, line.color)] {
+                let stroke = Stroke::new(width, color);
+                painter.circle_stroke(at, 4.5, stroke);
+                for d in [Vec2::X, Vec2::Y] {
+                    painter.line_segment([at - d * 8.0, at - d * 2.0], stroke);
+                    painter.line_segment([at + d * 2.0, at + d * 8.0], stroke);
+                }
+            }
         } else if let Handle::Scale(_) = handle {
             let r = Rect::from_center_size(at, Vec2::splat(8.0));
             painter.rect(r, 1.0, fill, line, egui::StrokeKind::Middle);

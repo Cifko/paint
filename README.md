@@ -131,6 +131,9 @@ font size, and the font is chosen in the side panel.
 **Selection and pasted images.** Drag inside the selection to move its pixels. Pasted
 images float above the active layer until they're placed. Around either one:
 - the round handle on top rotates it (`Shift` snaps to 15°);
+- the crosshair in the middle is the point it rotates around: drag it anywhere, also
+  outside the piece (`Shift` snaps it to the center, a corner or the middle of an
+  edge);
 - the corner squares scale it, keeping the opposite corner in place (`Shift` keeps the
   proportions);
 - the edge diamonds skew it;
