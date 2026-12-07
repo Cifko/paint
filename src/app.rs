@@ -1798,19 +1798,16 @@ impl PaintApp {
 
     /// Applies `m` (in screen orientation) on top of the current transform,
     /// lifting the selection first if nothing floats yet.
-    /// With `around_pivot` the rotation pivot stays in place (for turns);
-    /// otherwise the center does (for mirroring).
-    fn transform_by(&mut self, m: canvas::Matrix, around_pivot: bool) {
+    /// The pivot stays in place.
+    fn transform_by(&mut self, m: canvas::Matrix) {
         if self.floating.is_none() && !self.lift_selection() {
             return;
         }
         if let Some(f) = &mut self.floating {
             let fixed = f.frame().pivot_point();
             f.set_matrix(canvas::mat_mul(m, f.matrix));
-            if around_pivot {
-                let v = canvas::mat_apply(f.matrix, f.pivot);
-                f.center = [fixed[0] - v[0], fixed[1] - v[1]];
-            }
+            let v = canvas::mat_apply(f.matrix, f.pivot);
+            f.center = [fixed[0] - v[0], fixed[1] - v[1]];
         }
     }
 
@@ -1862,15 +1859,14 @@ impl PaintApp {
                     ui.horizontal(|ui| {
                         for (icon, tip, m) in actions {
                             if icon_button(ui, icon, false).on_hover_text(tip).clicked() {
-                                let turn = matches!(icon, Icon::RotateLeft | Icon::RotateRight);
-                                picked = Some((m, turn));
+                                picked = Some(m);
                             }
                         }
                     });
                 });
             });
-        if let Some((m, turn)) = picked {
-            self.transform_by(m, turn);
+        if let Some(m) = picked {
+            self.transform_by(m);
         }
     }
 
@@ -3308,7 +3304,7 @@ fn marching_ants_polygon(painter: &egui::Painter, corners: &[Pos2]) {
 }
 
 /// Draws transform handles: a round rotate handle on a stalk, diamonds for
-/// skew, squares for scale and a crosshair for the rotation pivot.
+/// skew, squares for scale and a crosshair for the pivot.
 fn paint_handles(painter: &egui::Painter, handles: &[(Handle, Pos2)]) {
     let fill = Color32::WHITE;
     let line = Stroke::new(1.0, Color32::from_gray(60));

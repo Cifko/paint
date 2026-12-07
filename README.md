@@ -130,12 +130,12 @@ font size, and the font is chosen in the side panel.
 
 **Selection and pasted images.** Drag inside the selection to move its pixels. Pasted
 images float above the active layer until they're placed. Around either one:
+- the crosshair in the middle is the pivot: the point that stays in place while the
+  piece is rotated, scaled, skewed or mirrored. Drag it anywhere, also outside the
+  piece (`Shift` snaps it to the center, a corner or the middle of an edge);
 - the round handle on top rotates it (`Shift` snaps to 15°);
-- the crosshair in the middle is the point it rotates around: drag it anywhere, also
-  outside the piece (`Shift` snaps it to the center, a corner or the middle of an
-  edge);
-- the corner squares scale it, keeping the opposite corner in place (`Shift` keeps the
-  proportions);
+- the corner squares scale it (`Shift` keeps the proportions). To keep one corner in
+  place, put the pivot on it;
 - the edge diamonds skew it;
 - the bar below mirrors it or turns it by 90°.
 

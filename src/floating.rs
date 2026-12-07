@@ -19,7 +19,8 @@ pub enum Handle {
     /// A corner, by index into [`Frame::corners`]: scales with the opposite
     /// corner fixed.
     Scale(usize),
-    /// The point the rotate handle turns the piece around.
+    /// The point that stays in place while the piece is rotated, scaled,
+    /// skewed or mirrored.
     Pivot,
 }
 
@@ -44,8 +45,8 @@ pub struct Floating {
     pub image: Image,
     /// Canvas position of the center.
     pub center: [f32; 2],
-    /// The rotation pivot, relative to the center of the untransformed
-    /// piece, so it moves, scales and turns along with it.
+    /// The pivot of all transforms, relative to the center of the
+    /// untransformed piece, so it moves, scales and turns along with it.
     pub pivot: [f32; 2],
     /// GPU textures for `image`, split so no texture exceeds GPU limits.
     pub chunks: Vec<(IRect, TextureHandle)>,
@@ -148,7 +149,7 @@ pub struct Frame {
     pub matrix: Matrix,
     /// Untransformed width and height.
     pub size: [f32; 2],
-    /// The rotation pivot, relative to the untransformed center.
+    /// The pivot of all transforms, relative to the untransformed center.
     pub pivot: [f32; 2],
 }
 
@@ -214,44 +215,31 @@ impl Frame {
         ]
     }
 
-    /// Canvas position of the rotation pivot.
+    /// Canvas position of the pivot.
     pub fn pivot_point(&self) -> [f32; 2] {
         self.point(self.pivot)
     }
 
     /// The frame after dragging `handle` from `start` to `now` (canvas
-    /// points), starting from this one. With `snap`, rotation moves in 15°
-    /// steps, scaling keeps the proportions and the pivot snaps to the
-    /// center, corners and edge middles.
+    /// points), starting from this one. Rotating, scaling and skewing all
+    /// happen around the pivot. With `snap`, rotation moves in 15° steps,
+    /// scaling keeps the proportions and the pivot snaps to the center,
+    /// corners and edge middles.
     pub fn drag(&self, handle: Handle, start: [f32; 2], now: [f32; 2], snap: bool) -> Frame {
-        match handle {
-            Handle::Scale(corner) => {
-                let (matrix, center) = self.scale_corner(corner, now, snap);
-                Frame {
-                    matrix,
-                    center,
-                    ..*self
-                }
-            }
-            Handle::Pivot => Frame {
+        if handle == Handle::Pivot {
+            return Frame {
                 pivot: self.pivot_at(now, snap),
                 ..*self
-            },
-            Handle::Rotate => {
-                // Turn around the pivot, which stays where it is.
-                let fixed = self.pivot_point();
-                let matrix = self.drag_matrix(handle, start, now, snap);
-                let v = canvas::mat_apply(matrix, self.pivot);
-                Frame {
-                    matrix,
-                    center: [fixed[0] - v[0], fixed[1] - v[1]],
-                    ..*self
-                }
-            }
-            _ => Frame {
-                matrix: self.drag_matrix(handle, start, now, snap),
-                ..*self
-            },
+            };
+        }
+        // Every transform keeps the pivot where it is on the canvas.
+        let fixed = self.pivot_point();
+        let matrix = self.drag_matrix(handle, start, now, snap);
+        let v = canvas::mat_apply(matrix, self.pivot);
+        Frame {
+            matrix,
+            center: [fixed[0] - v[0], fixed[1] - v[1]],
+            ..*self
         }
     }
 
@@ -278,40 +266,50 @@ impl Frame {
             .unwrap_or(local)
     }
 
-    /// Scales so corner `corner` follows `now` while the opposite corner stays.
-    fn scale_corner(&self, corner: usize, now: [f32; 2], keep_aspect: bool) -> (Matrix, [f32; 2]) {
+    /// Scales around the pivot so corner `corner` follows `now`. An axis on
+    /// which the corner is level with the pivot can't be scaled by it.
+    fn scale_corner(&self, corner: usize, now: [f32; 2], keep_aspect: bool) -> Matrix {
         let m0 = self.matrix;
         let Some(inv) = canvas::mat_inverse(m0) else {
-            return (m0, self.center);
+            return m0;
         };
         let [sx, sy] = CORNER_SIGNS[corner];
         let [w, h] = [self.size[0].max(1.0) / 2.0, self.size[1].max(1.0) / 2.0];
-        let opposite_local = [-sx * w, -sy * h];
-        let fixed = self.point(opposite_local);
-        // The dragged corner relative to the fixed one, in the box's own axes.
+        let fixed = self.pivot_point();
+        // The corner relative to the pivot, in the box's own axes: where it
+        // is dragged to, and where it is on the unscaled box.
         let d = canvas::mat_apply(inv, [now[0] - fixed[0], now[1] - fixed[1]]);
-        let span = [2.0 * sx * w, 2.0 * sy * h];
-        let (mut kx, mut ky) = (d[0] / span[0], d[1] / span[1]);
-        if keep_aspect {
-            // Project onto the diagonal: one factor for both axes.
-            let k = (d[0] * span[0] + d[1] * span[1]) / (span[0] * span[0] + span[1] * span[1]);
+        let span = [sx * w - self.pivot[0], sy * h - self.pivot[1]];
+        let factor = |d: f32, span: f32| if span.abs() < 0.5 { 1.0 } else { d / span };
+        let (mut kx, mut ky) = (factor(d[0], span[0]), factor(d[1], span[1]));
+        let diagonal = span[0] * span[0] + span[1] * span[1];
+        if keep_aspect && diagonal >= 0.25 {
+            // Project onto the pivot-to-corner line: one factor for both axes.
+            let k = (d[0] * span[0] + d[1] * span[1]) / diagonal;
             (kx, ky) = (k, k);
         }
-        // Keep at least a pixel; dragging past the fixed corner mirrors.
+        // Keep at least a pixel; dragging past the pivot mirrors.
         let at_least = |k: f32, side: f32| {
             let min = 1.0 / side;
             if k.abs() < min { min.copysign(k) } else { k }
         };
         let (kx, ky) = (at_least(kx, 2.0 * w), at_least(ky, 2.0 * h));
-        let m = canvas::mat_mul(m0, [kx, 0.0, 0.0, ky]);
-        let v = canvas::mat_apply(m, opposite_local);
-        (m, [fixed[0] - v[0], fixed[1] - v[1]])
+        canvas::mat_mul(m0, [kx, 0.0, 0.0, ky])
     }
 
     fn drag_matrix(&self, handle: Handle, start: [f32; 2], now: [f32; 2], snap: bool) -> Matrix {
         let m0 = self.matrix;
         let (dx, dy) = (now[0] - start[0], now[1] - start[1]);
         let [w, h] = [self.size[0].max(1.0) / 2.0, self.size[1].max(1.0) / 2.0];
+        // The shear that slides an edge `along` when it is `distance` from
+        // the pivot. An edge through the pivot can't slide.
+        let shear = |along: f32, distance: f32| {
+            if distance.abs() < 0.5 {
+                0.0
+            } else {
+                along / distance
+            }
+        };
         match handle {
             Handle::Rotate => {
                 let c = self.pivot_point();
@@ -328,20 +326,17 @@ impl Frame {
                 // Slide the edge along the box's own horizontal axis.
                 let a = canvas::mat_apply(m0, [1.0, 0.0]);
                 let along = (dx * a[0] + dy * a[1]) / (a[0] * a[0] + a[1] * a[1]).max(1e-6);
-                let sign = if handle == Handle::SkewTop { -1.0 } else { 1.0 };
-                canvas::mat_mul(m0, [1.0, sign * along / h, 0.0, 1.0])
+                let edge = if handle == Handle::SkewTop { -h } else { h };
+                canvas::mat_mul(m0, [1.0, shear(along, edge - self.pivot[1]), 0.0, 1.0])
             }
             Handle::SkewLeft | Handle::SkewRight => {
                 let b = canvas::mat_apply(m0, [0.0, 1.0]);
                 let along = (dx * b[0] + dy * b[1]) / (b[0] * b[0] + b[1] * b[1]).max(1e-6);
-                let sign = if handle == Handle::SkewLeft {
-                    -1.0
-                } else {
-                    1.0
-                };
-                canvas::mat_mul(m0, [1.0, 0.0, sign * along / w, 1.0])
+                let edge = if handle == Handle::SkewLeft { -w } else { w };
+                canvas::mat_mul(m0, [1.0, 0.0, shear(along, edge - self.pivot[0]), 1.0])
             }
-            Handle::Scale(_) | Handle::Pivot => unreachable!("handled in drag"),
+            Handle::Scale(corner) => self.scale_corner(corner, now, snap),
+            Handle::Pivot => unreachable!("handled in drag"),
         }
     }
 }
@@ -399,22 +394,27 @@ mod tests {
     }
 
     #[test]
-    fn corners_scale_with_the_opposite_corner_fixed() {
-        let f = frame();
-        // Drag the bottom-right corner from (100, 50) to (200, 75).
-        let dragged = f.drag(Handle::Scale(2), [100.0, 50.0], [200.0, 75.0], false);
-        let (m, center) = (dragged.matrix, dragged.center);
-        let scaled = Frame {
-            matrix: m,
-            center,
-            ..f
-        };
-        let c = scaled.corners();
-        assert!((c[0][0]).abs() < 1e-3 && (c[0][1]).abs() < 1e-3, "{c:?}");
+    fn corners_scale_around_the_pivot() {
+        let near =
+            |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
+        // With the pivot in the center, the opposite corner mirrors the
+        // dragged one: (100, 50) to (150, 75) pushes (0, 0) to (-50, -25).
+        let c = frame()
+            .drag(Handle::Scale(2), [100.0, 50.0], [150.0, 75.0], false)
+            .corners();
         assert!(
-            (c[2][0] - 200.0).abs() < 1e-3 && (c[2][1] - 75.0).abs() < 1e-3,
+            near(c[2], [150.0, 75.0]) && near(c[0], [-50.0, -25.0]),
             "{c:?}"
         );
+        // With the pivot on the top-left corner, that corner stays.
+        let f = Frame {
+            pivot: [-50.0, -25.0],
+            ..frame()
+        };
+        let scaled = f.drag(Handle::Scale(2), [100.0, 50.0], [200.0, 75.0], false);
+        let c = scaled.corners();
+        assert!(near(c[0], [0.0, 0.0]) && near(c[2], [200.0, 75.0]), "{c:?}");
+        assert!(near(scaled.pivot_point(), [0.0, 0.0]));
         // Keeping the aspect ratio scales both axes by the same factor.
         let m = f
             .drag(Handle::Scale(2), [100.0, 50.0], [200.0, 60.0], true)
@@ -423,19 +423,45 @@ mod tests {
             (m[0] - m[3]).abs() < 1e-4 && m[1] == 0.0 && m[2] == 0.0,
             "{m:?}"
         );
-        // The top-left corner works the same way, around the bottom-right.
-        let dragged = f.drag(Handle::Scale(0), [0.0, 0.0], [50.0, 25.0], false);
-        let (m, center) = (dragged.matrix, dragged.center);
-        let c = Frame {
-            matrix: m,
-            center,
-            ..f
-        }
-        .corners();
+        // A corner level with the pivot can't scale that axis: dragging the
+        // top-right corner only changes the width.
+        let c = f
+            .drag(Handle::Scale(1), [100.0, 0.0], [150.0, 30.0], false)
+            .corners();
         assert!(
-            (c[0][0] - 50.0).abs() < 1e-3 && (c[2][0] - 100.0).abs() < 1e-3,
+            near(c[1], [150.0, 0.0]) && near(c[2], [150.0, 50.0]),
             "{c:?}"
         );
+    }
+
+    #[test]
+    fn skew_keeps_the_pivot_in_place() {
+        // Pivot on the middle of the bottom edge: sliding the top edge by 20
+        // leaves the bottom edge where it is.
+        let f = Frame {
+            pivot: [0.0, 25.0],
+            ..frame()
+        };
+        let top = f.handles(1.0)[1].1;
+        let skewed = f.drag(Handle::SkewTop, top, [top[0] + 20.0, top[1]], false);
+        let c = skewed.corners();
+        assert!(
+            (c[0][0] - 20.0).abs() < 1e-3 && (c[1][0] - 120.0).abs() < 1e-3,
+            "{c:?}"
+        );
+        assert!(
+            c[3][0].abs() < 1e-3 && (c[2][0] - 100.0).abs() < 1e-3,
+            "{c:?}"
+        );
+        // The edge through the pivot can't slide.
+        let bottom = f.handles(1.0)[2].1;
+        let same = f.drag(
+            Handle::SkewBottom,
+            bottom,
+            [bottom[0] + 20.0, bottom[1]],
+            false,
+        );
+        assert_eq!(same.matrix, f.matrix);
     }
 
     #[test]
