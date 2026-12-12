@@ -1125,6 +1125,23 @@ fn color_matches(a: Rgba, b: Rgba, tolerance: u8) -> bool {
     (0..4).all(|i| a[i].abs_diff(b[i]) <= tolerance)
 }
 
+/// Whether `edge`, a pixel just outside a filled region, is an anti-aliased
+/// transition: every channel lies between the region's color and the pixel
+/// `beyond` it, without being that pixel's color. A solid neighboring area
+/// (same as what's beyond) or a thin hard line (not in between) is not.
+fn is_blend(edge: Rgba, region: Rgba, beyond: Rgba) -> bool {
+    let region = if region[3] == 0 {
+        [edge[0], edge[1], edge[2], 0]
+    } else {
+        region
+    };
+    edge != beyond
+        && (0..4).all(|i| {
+            let (lo, hi) = (region[i].min(beyond[i]), region[i].max(beyond[i]));
+            (lo..=hi).contains(&edge[i])
+        })
+}
+
 /// What a flood fill changed.
 pub struct FillResult {
     /// Undo record for the changed tiles.
@@ -1310,17 +1327,25 @@ pub fn flood_fill(
     let region = find_region(layer, x, y, |p| color_matches(p, target, tolerance));
 
     let mut op = PaintOp::new(layer.id, mode);
-    // Paint reached pixels in allocated tiles. When painting, grow the region
-    // by one pixel so it tucks under anti-aliased edges instead of leaving a
-    // seam; when erasing that would eat into the neighboring outline instead.
-    let grow = matches!(mode, PaintMode::Paint { .. });
-    let filled = |x: i32, y: i32| {
-        region.contains(x, y)
-            || (grow
-                && (region.contains(x - 1, y)
-                    || region.contains(x + 1, y)
-                    || region.contains(x, y - 1)
-                    || region.contains(x, y + 1)))
+    // Paint reached pixels in allocated tiles. When painting with a
+    // tolerance, also cover the anti-aliased pixel just past the region's
+    // edge so no pale seam is left; when erasing, or with tolerance 0, fill
+    // exactly the region.
+    let grow = tolerance > 0 && matches!(mode, PaintMode::Paint { .. });
+    let filled = |layer: &Layer, x: i32, y: i32| {
+        if region.contains(x, y) {
+            return true;
+        }
+        if !grow {
+            return false;
+        }
+        let here = layer.pixel(x, y);
+        [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .into_iter()
+            .any(|(dx, dy)| {
+                region.contains(x - dx, y - dy)
+                    && is_blend(here, target, layer.pixel(x + dx, y + dy))
+            })
     };
     let mut keys: Vec<TileKey> = region.existing.iter().copied().collect();
     keys.sort_unstable();
@@ -1341,8 +1366,17 @@ pub fn flood_fill(
             x1: (k.0 + 1) * TILE,
             y1: (k.1 + 1) * TILE,
         };
+        // Decided from the layer as it is before this tile is painted.
+        let mask: Vec<bool> = (area.y0..area.y1)
+            .flat_map(|y| (area.x0..area.x1).map(move |x| (x, y)))
+            .map(|(x, y)| filled(layer, x, y))
+            .collect();
+        if !mask.contains(&true) {
+            continue;
+        }
         op.apply(layer, area, |fx, fy| {
-            if filled(fx.floor() as i32, fy.floor() as i32) {
+            let (x, y) = (fx.floor() as i32 - area.x0, fy.floor() as i32 - area.y0);
+            if mask[(y * TILE + x) as usize] {
                 1.0
             } else {
                 0.0
@@ -1528,6 +1562,80 @@ mod tests {
         let mut op = PaintOp::new(1, PaintMode::Erase { strength: 1.0 });
         op.stroke_segment(&mut layer, [0.0, 0.0], [0.0, 0.0], 5.0);
         assert_eq!(layer.pixel(0, 0), [0; 4]);
+    }
+
+    /// A layer with hard-edged areas: red for x < 10, a 1 px black line at
+    /// x = 10, white for x in 11..20, green from x = 20 on (y in 0..20).
+    fn striped_layer() -> Layer {
+        let mut layer = Layer::new(1, "L");
+        let mut block = |x0: i32, x1: i32, color: Rgba| {
+            let mut op = PaintOp::new(1, paint(color));
+            let area = IRect {
+                x0,
+                y0: 0,
+                x1,
+                y1: 20,
+            };
+            op.apply(&mut layer, area, |_, _| 1.0);
+        };
+        block(0, 10, RED);
+        block(10, 11, [0, 0, 0, 255]);
+        block(11, 20, [255; 4]);
+        block(20, 30, [0, 255, 0, 255]);
+        layer
+    }
+
+    #[test]
+    fn fill_leaves_hard_edged_neighbors_alone() {
+        let blue = [0, 0, 255, 255];
+        for tolerance in [0, 32] {
+            let mut layer = striped_layer();
+            flood_fill(&mut layer, 15, 10, tolerance, paint(blue)).unwrap();
+            assert_eq!(layer.pixel(11, 10), blue);
+            assert_eq!(layer.pixel(19, 10), blue);
+            assert_eq!(layer.pixel(10, 10), [0, 0, 0, 255], "the thin line stays");
+            assert_eq!(layer.pixel(20, 10), [0, 255, 0, 255], "the neighbor stays");
+            assert_eq!(layer.pixel(9, 10), RED);
+        }
+    }
+
+    #[test]
+    fn fill_covers_soft_edges_only_with_a_tolerance() {
+        // White, then a soft edge (light to dark gray) into black.
+        let soft_edge = || {
+            let mut layer = Layer::new(1, "L");
+            for (x, v) in [
+                (0, 255),
+                (1, 255),
+                (2, 240),
+                (3, 150),
+                (4, 60),
+                (5, 0),
+                (6, 0),
+            ] {
+                let mut op = PaintOp::new(1, paint([v, v, v, 255]));
+                let area = IRect {
+                    x0: x,
+                    y0: 0,
+                    x1: x + 1,
+                    y1: 4,
+                };
+                op.apply(&mut layer, area, |_, _| 1.0);
+            }
+            layer
+        };
+        let blue = [0, 0, 255, 255];
+        // Tolerance 32 takes the near-white pixel and one more edge pixel.
+        let mut layer = soft_edge();
+        flood_fill(&mut layer, 0, 1, 32, paint(blue)).unwrap();
+        assert_eq!(layer.pixel(2, 1), blue);
+        assert_eq!(layer.pixel(3, 1), blue, "tucks under the soft edge");
+        assert_eq!(layer.pixel(4, 1), [60, 60, 60, 255]);
+        // Tolerance 0 fills exactly the white pixels.
+        let mut layer = soft_edge();
+        flood_fill(&mut layer, 0, 1, 0, paint(blue)).unwrap();
+        assert_eq!(layer.pixel(1, 1), blue);
+        assert_eq!(layer.pixel(2, 1), [240, 240, 240, 255]);
     }
 
     #[test]
