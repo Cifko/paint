@@ -95,6 +95,8 @@ pub struct Settings {
     /// Make pixels of color 2 in pasted images transparent.
     #[serde(alias = "paste_white_transparent")]
     pub paste_secondary_transparent: bool,
+    /// The step, in degrees, that rotating snaps to while the snap key is held.
+    pub rotation_snap_degrees: f32,
     /// Curve brush and eraser strokes between mouse samples.
     pub smooth_strokes: bool,
     pub tool_defaults: ToolDefaults,
@@ -120,6 +122,7 @@ impl Default for Settings {
             square_modifier: ModifierKey::Shift,
             paste_secondary_transparent: true,
             smooth_strokes: true,
+            rotation_snap_degrees: 15.0,
             tool_defaults: ToolDefaults::default(),
             system_title_bar: false,
             color_mode: Default::default(),
@@ -234,7 +237,7 @@ impl Settings {
                             .num_columns(3)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
-                                ui.label("Snap to square / 15° key");
+                                ui.label("Snap key (square, rotation steps)");
                                 key_combo(ui, "square_modifier", &mut self.square_modifier);
                                 reset(ui, &mut self.square_modifier, defaults.square_modifier);
                                 ui.end_row();
@@ -245,6 +248,21 @@ impl Settings {
                                     ui,
                                     &mut self.paste_secondary_transparent,
                                     defaults.paste_secondary_transparent,
+                                );
+                                ui.end_row();
+
+                                ui.label("Rotation snap step");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.rotation_snap_degrees)
+                                        .range(1.0..=90.0)
+                                        .speed(0.25)
+                                        .max_decimals(1)
+                                        .suffix("°"),
+                                );
+                                reset(
+                                    ui,
+                                    &mut self.rotation_snap_degrees,
+                                    defaults.rotation_snap_degrees,
                                 );
                                 ui.end_row();
 

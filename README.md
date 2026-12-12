@@ -114,7 +114,8 @@ step through them. Drag from corner to corner for a rectangle, ellipse or triang
 or from end to end for a line or an arrow (the arrow points where you let go). The side panel switches between outlined and filled.
 - **N-gon:** set the number of sides (3–20) in the side panel. Click where the first
   vertex goes, then click where the vertex halfway around goes (vertex n/2, rounded
-  down). The polygon turns with the mouse, and `Shift` snaps the turn to 15° steps.
+  down). The polygon turns with the mouse, and `Shift` snaps the turn to 15° steps
+  (the step can be changed in Settings).
 - **Polyline:** click to add points. Double-click or press `Enter` to finish, or click
   the first point to close the shape. `Ctrl+Z` removes the last point.
 
@@ -133,7 +134,8 @@ images float above the active layer until they're placed. Around either one:
 - the crosshair in the middle is the pivot: the point that stays in place while the
   piece is rotated, scaled, skewed or mirrored. Drag it anywhere, also outside the
   piece (`Shift` snaps it to the center, a corner or the middle of an edge);
-- the round handle on top rotates it (`Shift` snaps to 15°);
+- the round handle on top rotates it (`Shift` snaps to 15° steps; the step can be
+  changed in **Settings → Drawing & pasting**);
 - the corner squares scale it (`Shift` keeps the proportions). To keep one corner in
   place, put the pivot on it;
 - the edge diamonds skew it;

@@ -222,13 +222,14 @@ impl Frame {
 
     /// The frame after dragging `handle` from `start` to `now` (canvas
     /// points), starting from this one. Rotating, scaling and skewing all
-    /// happen around the pivot. With `snap`, rotation moves in 15° steps,
+    /// happen around the pivot. With `snap` (an angle in degrees), rotation
+    /// moves in steps of that angle,
     /// scaling keeps the proportions and the pivot snaps to the center,
     /// corners and edge middles.
-    pub fn drag(&self, handle: Handle, start: [f32; 2], now: [f32; 2], snap: bool) -> Frame {
+    pub fn drag(&self, handle: Handle, start: [f32; 2], now: [f32; 2], snap: Option<f32>) -> Frame {
         if handle == Handle::Pivot {
             return Frame {
-                pivot: self.pivot_at(now, snap),
+                pivot: self.pivot_at(now, snap.is_some()),
                 ..*self
             };
         }
@@ -297,7 +298,13 @@ impl Frame {
         canvas::mat_mul(m0, [kx, 0.0, 0.0, ky])
     }
 
-    fn drag_matrix(&self, handle: Handle, start: [f32; 2], now: [f32; 2], snap: bool) -> Matrix {
+    fn drag_matrix(
+        &self,
+        handle: Handle,
+        start: [f32; 2],
+        now: [f32; 2],
+        snap: Option<f32>,
+    ) -> Matrix {
         let m0 = self.matrix;
         let (dx, dy) = (now[0] - start[0], now[1] - start[1]);
         let [w, h] = [self.size[0].max(1.0) / 2.0, self.size[1].max(1.0) / 2.0];
@@ -316,8 +323,8 @@ impl Frame {
                 let a0 = (start[1] - c[1]).atan2(start[0] - c[0]);
                 let a1 = (now[1] - c[1]).atan2(now[0] - c[0]);
                 let mut delta = a1 - a0;
-                if snap {
-                    let step = 15f32.to_radians();
+                if let Some(degrees) = snap {
+                    let step = degrees.max(0.1).to_radians();
                     delta = (delta / step).round() * step;
                 }
                 canvas::mat_mul(canvas::rotation(delta), m0)
@@ -335,7 +342,7 @@ impl Frame {
                 let edge = if handle == Handle::SkewLeft { -w } else { w };
                 canvas::mat_mul(m0, [1.0, 0.0, shear(along, edge - self.pivot[0]), 1.0])
             }
-            Handle::Scale(corner) => self.scale_corner(corner, now, snap),
+            Handle::Scale(corner) => self.scale_corner(corner, now, snap.is_some()),
             Handle::Pivot => unreachable!("handled in drag"),
         }
     }
@@ -359,12 +366,12 @@ mod tests {
         let f = frame();
         let start = f.handles(1.0)[0].1;
         // Drag the handle (above the center) to the right of the center: 90°.
-        let m = f.drag(Handle::Rotate, start, [150.0, 25.0], false).matrix;
+        let m = f.drag(Handle::Rotate, start, [150.0, 25.0], None).matrix;
         let r = canvas::rotation(std::f32::consts::FRAC_PI_2);
         assert!(m.iter().zip(r).all(|(a, b)| (a - b).abs() < 1e-4), "{m:?}");
         // Snapping rounds a ~5° turn to the nearest 15° step: none.
         let m = f
-            .drag(Handle::Rotate, [50.0, -100.0], [60.0, -100.0], true)
+            .drag(Handle::Rotate, [50.0, -100.0], [60.0, -100.0], Some(15.0))
             .matrix;
         assert!(
             m.iter().zip(IDENTITY).all(|(a, b)| (a - b).abs() < 1e-4),
@@ -373,11 +380,27 @@ mod tests {
     }
 
     #[test]
+    fn rotation_snaps_to_the_given_step() {
+        let f = frame();
+        // A ~39° turn (from straight up) snaps to 45° with a 45° step, and
+        // to 40° with a 10° step.
+        let (start, now) = ([50.0, -75.0], [130.0, -75.0]);
+        for (step, expected) in [(45.0, 45f32), (10.0, 40.0)] {
+            let m = f.drag(Handle::Rotate, start, now, Some(step)).matrix;
+            let r = canvas::rotation(expected.to_radians());
+            assert!(
+                m.iter().zip(r).all(|(a, b)| (a - b).abs() < 1e-4),
+                "{step}: {m:?}"
+            );
+        }
+    }
+
+    #[test]
     fn skew_handles_follow_the_pointer() {
         let f = frame();
         let top = f.handles(1.0)[1].1;
         let m = f
-            .drag(Handle::SkewTop, top, [top[0] + 20.0, top[1]], false)
+            .drag(Handle::SkewTop, top, [top[0] + 20.0, top[1]], None)
             .matrix;
         let moved = Frame { matrix: m, ..f };
         let new_top = moved.handles(1.0)[1].1;
@@ -387,7 +410,7 @@ mod tests {
         assert!((bottom[0] - 30.0).abs() < 1e-3, "{bottom:?}");
         let right = f.handles(1.0)[4].1;
         let m = f
-            .drag(Handle::SkewRight, right, [right[0], right[1] + 10.0], false)
+            .drag(Handle::SkewRight, right, [right[0], right[1] + 10.0], None)
             .matrix;
         let moved = Frame { matrix: m, ..f };
         assert!((moved.handles(1.0)[4].1[1] - (right[1] + 10.0)).abs() < 1e-3);
@@ -400,7 +423,7 @@ mod tests {
         // With the pivot in the center, the opposite corner mirrors the
         // dragged one: (100, 50) to (150, 75) pushes (0, 0) to (-50, -25).
         let c = frame()
-            .drag(Handle::Scale(2), [100.0, 50.0], [150.0, 75.0], false)
+            .drag(Handle::Scale(2), [100.0, 50.0], [150.0, 75.0], None)
             .corners();
         assert!(
             near(c[2], [150.0, 75.0]) && near(c[0], [-50.0, -25.0]),
@@ -411,13 +434,13 @@ mod tests {
             pivot: [-50.0, -25.0],
             ..frame()
         };
-        let scaled = f.drag(Handle::Scale(2), [100.0, 50.0], [200.0, 75.0], false);
+        let scaled = f.drag(Handle::Scale(2), [100.0, 50.0], [200.0, 75.0], None);
         let c = scaled.corners();
         assert!(near(c[0], [0.0, 0.0]) && near(c[2], [200.0, 75.0]), "{c:?}");
         assert!(near(scaled.pivot_point(), [0.0, 0.0]));
         // Keeping the aspect ratio scales both axes by the same factor.
         let m = f
-            .drag(Handle::Scale(2), [100.0, 50.0], [200.0, 60.0], true)
+            .drag(Handle::Scale(2), [100.0, 50.0], [200.0, 60.0], Some(15.0))
             .matrix;
         assert!(
             (m[0] - m[3]).abs() < 1e-4 && m[1] == 0.0 && m[2] == 0.0,
@@ -426,7 +449,7 @@ mod tests {
         // A corner level with the pivot can't scale that axis: dragging the
         // top-right corner only changes the width.
         let c = f
-            .drag(Handle::Scale(1), [100.0, 0.0], [150.0, 30.0], false)
+            .drag(Handle::Scale(1), [100.0, 0.0], [150.0, 30.0], None)
             .corners();
         assert!(
             near(c[1], [150.0, 0.0]) && near(c[2], [150.0, 50.0]),
@@ -443,7 +466,7 @@ mod tests {
             ..frame()
         };
         let top = f.handles(1.0)[1].1;
-        let skewed = f.drag(Handle::SkewTop, top, [top[0] + 20.0, top[1]], false);
+        let skewed = f.drag(Handle::SkewTop, top, [top[0] + 20.0, top[1]], None);
         let c = skewed.corners();
         assert!(
             (c[0][0] - 20.0).abs() < 1e-3 && (c[1][0] - 120.0).abs() < 1e-3,
@@ -459,7 +482,7 @@ mod tests {
             Handle::SkewBottom,
             bottom,
             [bottom[0] + 20.0, bottom[1]],
-            false,
+            None,
         );
         assert_eq!(same.matrix, f.matrix);
     }
@@ -468,11 +491,11 @@ mod tests {
     fn rotation_turns_around_the_pivot() {
         let f = frame();
         // Shift snaps the pivot to the nearest anchor: here the top-left corner.
-        let f = f.drag(Handle::Pivot, [50.0, 25.0], [8.0, 5.0], true);
+        let f = f.drag(Handle::Pivot, [50.0, 25.0], [8.0, 5.0], Some(15.0));
         assert_eq!(f.pivot, [-50.0, -25.0]);
         assert_eq!(f.pivot_point(), [0.0, 0.0]);
         // A quarter turn: the handle goes from above the pivot to its right.
-        let turned = f.drag(Handle::Rotate, [0.0, -50.0], [50.0, 0.0], false);
+        let turned = f.drag(Handle::Rotate, [0.0, -50.0], [50.0, 0.0], None);
         let p = turned.pivot_point();
         assert!(
             p[0].abs() < 1e-3 && p[1].abs() < 1e-3,
@@ -486,7 +509,7 @@ mod tests {
         );
         // Without snapping the pivot goes exactly where it's dropped, also
         // outside the box.
-        let free = frame().drag(Handle::Pivot, [50.0, 25.0], [130.0, -10.0], false);
+        let free = frame().drag(Handle::Pivot, [50.0, 25.0], [130.0, -10.0], None);
         assert_eq!(free.pivot_point(), [130.0, -10.0]);
     }
 

@@ -1979,10 +1979,10 @@ impl PaintApp {
     }
 
     /// Where an n-gon's far vertex goes for pointer `p`; the snap key turns
-    /// it in 15° steps around vertex 0.
+    /// it in steps (15° unless changed in the settings) around vertex 0.
     fn ngon_end(&self, v0: [f32; 2], p: [f32; 2]) -> [f32; 2] {
         if self.square_held() {
-            canvas::snap_rotation(v0, p, 15.0)
+            canvas::snap_rotation(v0, p, self.settings.rotation_snap_degrees)
         } else {
             p
         }
@@ -2225,6 +2225,7 @@ impl PaintApp {
         let scale = self.scale();
         let size = self.brush().size;
         let snap = self.square_held();
+        let snap_degrees = self.settings.rotation_snap_degrees;
         let mut resized = None;
         let select_end = match &self.gesture {
             Some(Gesture::Select { start }) => Some(self.rect_end(*start, p)),
@@ -2258,7 +2259,7 @@ impl PaintApp {
                 start,
                 frame,
             }) => {
-                let dragged = frame.drag(*handle, *start, p, snap);
+                let dragged = frame.drag(*handle, *start, p, snap.then_some(snap_degrees));
                 if let Some(f) = &mut self.floating {
                     f.set_matrix(dragged.matrix);
                     f.center = dragged.center;
