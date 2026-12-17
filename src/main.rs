@@ -9,14 +9,49 @@ mod file;
 mod floating;
 mod history;
 mod icons;
+mod platform;
 mod settings;
 mod shortcuts;
 mod text;
 mod titlebar;
 
 /// Names the window for the desktop: Wayland's app id and X11's WM_CLASS.
+#[cfg(not(target_arch = "wasm32"))]
 const APP_ID: &str = "paint";
 
+/// In the browser: runs in the page's `<canvas id="paint">`.
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use eframe::wasm_bindgen::JsCast as _;
+
+    wasm_bindgen_futures::spawn_local(async {
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .expect("the page has a document");
+        let canvas = document
+            .get_element_by_id("paint")
+            .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+            .expect("the page has a <canvas id=\"paint\">");
+        let started = eframe::WebRunner::new()
+            .start(
+                canvas,
+                eframe::WebOptions::default(),
+                Box::new(|cc| Ok(Box::new(app::PaintApp::new(cc)))),
+            )
+            .await;
+        // Swap the "Loading…" text for an error, or remove it.
+        if let Some(loading) = document.get_element_by_id("loading") {
+            match started {
+                Ok(()) => loading.remove(),
+                Err(e) => loading.set_text_content(Some(&format!(
+                    "Paint couldn't start in this browser: {e:?}"
+                ))),
+            }
+        }
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     #[cfg(target_os = "linux")]
     desktop::install();
@@ -41,7 +76,7 @@ fn main() -> eframe::Result {
             let mut app = app::PaintApp::new(cc);
             // Opening an image from the command line / "Open with".
             if let Some(path) = std::env::args_os().nth(1) {
-                app.open_path(path.into());
+                app.open(platform::Source::path(path.into()));
             }
             Ok(Box::new(app))
         }),

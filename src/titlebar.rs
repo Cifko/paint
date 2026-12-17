@@ -16,9 +16,13 @@ const RESIZE_MARGIN: f32 = 5.0;
 
 /// Whether this platform draws its own window controls (instead of keeping
 /// the native ones, as on macOS).
-pub const DRAWS_CONTROLS: bool = !cfg!(target_os = "macos");
+pub const DRAWS_CONTROLS: bool = AVAILABLE && !cfg!(target_os = "macos");
+
+/// A browser tab has no title bar to take over.
+pub const AVAILABLE: bool = !cfg!(target_arch = "wasm32");
 
 /// Sets up the window so the toolbar can take over the title bar.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn configure(builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
     if DRAWS_CONTROLS {
         builder.with_decorations(false)

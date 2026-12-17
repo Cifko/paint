@@ -29,6 +29,7 @@ impl Format {
 }
 
 /// File-dialog filters for the formats we can save.
+#[cfg(not(target_arch = "wasm32"))]
 pub const FILTERS: [(&str, &[&str]); 3] = [
     ("PNG image", &["png"]),
     ("JPEG image", &["jpg", "jpeg"]),
@@ -46,14 +47,19 @@ pub fn with_image_extension(path: PathBuf) -> PathBuf {
     }
 }
 
-/// Saves `image`. Formats without transparency get it flattened onto white.
-pub fn save(path: &Path, image: &Image) -> Result<(), String> {
+/// Extensions of the formats we can open.
+pub const EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "bmp"];
+
+/// Encodes `image` for a file named `path`. Formats without transparency
+/// get it flattened onto white.
+pub fn encode(path: &Path, image: &Image) -> Result<Vec<u8>, String> {
     let format = Format::from_path(path).ok_or("Unsupported file type")?;
     let (w, h) = (image.width as u32, image.height as u32);
+    let mut bytes = std::io::Cursor::new(Vec::new());
     let result = if format.has_alpha() {
         let buf = image::RgbaImage::from_raw(w, h, image.pixels.as_flattened().to_vec())
             .ok_or("Invalid image size")?;
-        buf.save(path)
+        buf.write_to(&mut bytes, image::ImageFormat::Png)
     } else {
         let rgb: Vec<u8> = image
             .pixels
@@ -64,19 +70,36 @@ pub fn save(path: &Path, image: &Image) -> Result<(), String> {
             })
             .collect();
         let buf = image::RgbImage::from_raw(w, h, rgb).ok_or("Invalid image size")?;
-        buf.save(path)
+        let kind = match format {
+            Format::Jpeg => image::ImageFormat::Jpeg,
+            _ => image::ImageFormat::Bmp,
+        };
+        buf.write_to(&mut bytes, kind)
     };
-    result.map_err(|e| e.to_string())
+    result.map_err(|e| e.to_string())?;
+    Ok(bytes.into_inner())
 }
 
-pub fn load(path: &Path) -> Result<Image, String> {
-    let img = image::open(path).map_err(|e| e.to_string())?.into_rgba8();
+/// Saves `image` to `path` (in the browser: downloads it).
+pub fn save(path: &Path, image: &Image) -> Result<(), String> {
+    crate::platform::write_file(path, &encode(path, image)?)
+}
+
+/// Decodes the contents of an image file.
+pub fn decode(bytes: &[u8]) -> Result<Image, String> {
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| e.to_string())?
+        .into_rgba8();
     let (w, h) = img.dimensions();
     Ok(Image {
         width: w as usize,
         height: h as usize,
         pixels: img.into_raw().as_chunks::<4>().0.to_vec(),
     })
+}
+
+pub fn load(path: &Path) -> Result<Image, String> {
+    decode(&std::fs::read(path).map_err(|e| e.to_string())?)
 }
 
 #[cfg(test)]

@@ -2354,10 +2354,15 @@ dependencies = [
  "dejavu",
  "eframe",
  "image",
+ "js-sys",
  "pollster 1.0.1",
  "rfd",
  "ron",
  "serde",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "winresource",
 ]
 

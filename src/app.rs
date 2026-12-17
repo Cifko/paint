@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align2, Color32, ColorImage, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect,
@@ -15,6 +15,7 @@ use crate::file;
 use crate::floating::{Floating, Frame, Handle};
 use crate::history::{Action, History};
 use crate::icons::{self, Icon};
+use crate::platform::{self, Source};
 use crate::settings::Settings;
 use crate::shortcuts::{Action as Command, Shortcut};
 use crate::text::{self, FontFace, TextStyle};
@@ -81,19 +82,17 @@ enum DialogPurpose {
     SaveAs,
 }
 
-/// A native file dialog running on a background thread, so the UI never
-/// blocks on it (on Linux it goes through the desktop portal, which may be
-/// slow or missing).
+/// A file dialog that answers later, so the UI never blocks on it.
 struct FileDialog {
     purpose: DialogPurpose,
-    result: std::sync::mpsc::Receiver<Option<PathBuf>>,
+    result: std::sync::mpsc::Receiver<Option<Source>>,
 }
 
 /// Something that would discard unsaved changes, waiting for confirmation.
 #[derive(Clone, Debug)]
 enum PendingAction {
     New,
-    Open(PathBuf),
+    Open(Source),
 }
 
 /// Where the Buy Me a Coffee button in the toolbar leads.
@@ -267,6 +266,8 @@ pub struct PaintApp {
     /// Action to run once a save asked for by the confirmation dialog is done.
     after_save: Option<PendingAction>,
     dialog: Option<FileDialog>,
+    /// The file name being asked for before a download (browser only).
+    save_name: Option<String>,
     /// A short notice shown at the bottom of the canvas.
     message: Option<(String, Instant)>,
     /// Window title last sent to the OS.
@@ -323,6 +324,7 @@ pub struct PaintApp {
 
 impl PaintApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        platform::install(&cc.egui_ctx);
         let settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, Settings::STORAGE_KEY))
@@ -370,6 +372,7 @@ impl PaintApp {
             pending: None,
             after_save: None,
             dialog: None,
+            save_name: None,
             message: None,
             title: String::new(),
             center_on: None,
@@ -418,12 +421,14 @@ impl eframe::App for PaintApp {
             self.ngon_start = None;
         }
         self.shortcuts(&ctx);
-        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
-        if let Some(path) = dropped {
-            self.request(PendingAction::Open(path));
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().cloned());
+        if let Some(file) = dropped {
+            // Answers like a file dialog: a browser reads the file later.
+            self.show_dialog(DialogPurpose::Open, |tx| platform::read_dropped(file, tx));
         }
 
-        let custom_title_bar = !self.settings.system_title_bar || !titlebar::DRAWS_CONTROLS;
+        let custom_title_bar =
+            titlebar::AVAILABLE && (!self.settings.system_title_bar || !titlebar::DRAWS_CONTROLS);
         if titlebar::DRAWS_CONTROLS && self.decorations != Some(!custom_title_bar) {
             self.decorations = Some(!custom_title_bar);
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!custom_title_bar));
@@ -439,6 +444,7 @@ impl eframe::App for PaintApp {
         self.layers_window(&ctx);
         self.settings_window(&ctx);
         self.poll_dialog(&ctx);
+        self.save_name_window(&ctx);
         self.transform_bar(&ctx);
         self.confirm_window(&ctx);
         self.message_popup(&ctx);
@@ -494,6 +500,8 @@ impl PaintApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        // Taken even when they end up ignored below, so none pile up.
+        let pastes = platform::take_pastes();
         // While a shortcut is being chosen in the settings, keys go there.
         if self.settings.capturing.is_some() || ctx.egui_wants_keyboard_input() {
             return;
@@ -619,8 +627,15 @@ impl PaintApp {
                 }
                 egui::Event::PasteImage(image) => self.paste(image_from_egui(&image)),
                 // The clipboard had text; it may still hold an image as well.
-                egui::Event::Paste(_) => self.paste_from_clipboard(),
+                // (In the browser every paste arrives below instead.)
+                egui::Event::Paste(_) if !platform::WEB => self.paste_from_clipboard(),
                 _ => {}
+            }
+        }
+        for paste in pastes {
+            match paste {
+                platform::Paste::Image(image) => self.paste(image),
+                platform::Paste::Internal => self.paste_from_clipboard(),
             }
         }
     }
@@ -760,7 +775,7 @@ impl PaintApp {
     fn run(&mut self, action: PendingAction) {
         match action {
             PendingAction::New => self.reset_document(),
-            PendingAction::Open(path) => self.open_path(path),
+            PendingAction::Open(source) => self.open(source),
         }
     }
 
@@ -783,8 +798,9 @@ impl PaintApp {
     }
 
     /// Opens an image as a new document, its top-left corner at the origin.
-    pub fn open_path(&mut self, path: PathBuf) {
-        let image = match file::load(&path) {
+    pub fn open(&mut self, source: Source) {
+        let path = source.path.clone();
+        let image = match source.load() {
             Ok(image) => image,
             Err(e) => {
                 let name = path.file_name().unwrap_or(path.as_os_str());
@@ -813,25 +829,19 @@ impl PaintApp {
     }
 
     fn open_dialog(&mut self) {
-        let dialog = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "bmp"]);
-        self.show_dialog(DialogPurpose::Open, move || dialog.pick_file());
+        self.show_dialog(DialogPurpose::Open, platform::pick_image);
     }
 
     fn show_dialog(
         &mut self,
         purpose: DialogPurpose,
-        run: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+        ask: impl FnOnce(std::sync::mpsc::Sender<Option<Source>>),
     ) {
         if self.dialog.is_some() {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        if cfg!(target_os = "macos") {
-            // macOS only allows dialogs on the main thread; they can't hang there.
-            tx.send(run()).ok();
-        } else {
-            std::thread::spawn(move || tx.send(run()).ok());
-        }
+        ask(tx);
         self.dialog = Some(FileDialog {
             purpose,
             result: rx,
@@ -854,8 +864,10 @@ impl PaintApp {
         let purpose = dialog.purpose;
         self.dialog = None;
         match (purpose, answer) {
-            (DialogPurpose::Open, Some(path)) => self.request(PendingAction::Open(path)),
-            (DialogPurpose::SaveAs, Some(path)) => self.save_to(file::with_image_extension(path)),
+            (DialogPurpose::Open, Some(source)) => self.request(PendingAction::Open(source)),
+            (DialogPurpose::SaveAs, Some(source)) => {
+                self.save_to(file::with_image_extension(source.path))
+            }
             (_, None) => self.after_save = None,
         }
     }
@@ -934,11 +946,14 @@ impl PaintApp {
                     .as_ref()
                     .and_then(|p| p.file_name())
                     .map_or("untitled.png".into(), |n| n.to_string_lossy().into_owned());
-                let mut dialog = rfd::FileDialog::new().set_file_name(name);
-                for (label, extensions) in file::FILTERS {
-                    dialog = dialog.add_filter(label, extensions);
+                if platform::WEB {
+                    // A browser has no "save as" dialog: ask for the name here.
+                    self.save_name = Some(name);
+                } else {
+                    self.show_dialog(DialogPurpose::SaveAs, |tx| {
+                        platform::pick_save_path(name, tx)
+                    });
                 }
-                self.show_dialog(DialogPurpose::SaveAs, move || dialog.save_file());
             }
         }
     }
@@ -967,6 +982,51 @@ impl PaintApp {
                 self.after_save = None;
                 self.notify(format!("Couldn't save {name}: {e}"));
             }
+        }
+    }
+
+    /// Asks for the file name of a download, in place of a "save as" dialog.
+    fn save_name_window(&mut self, ctx: &egui::Context) {
+        let Some(name) = &mut self.save_name else {
+            return;
+        };
+        let mut choice = None;
+        egui::Window::new("Save as")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label("File name (.png, .jpg or .bmp):");
+                let field = ui.add(egui::TextEdit::singleline(name).desired_width(260.0));
+                if !field.has_focus() && !field.lost_focus() {
+                    field.request_focus();
+                }
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Download").clicked() || enter {
+                        choice = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        choice = Some(false);
+                    }
+                });
+            });
+        match choice {
+            Some(true) => {
+                let name = self.save_name.take().unwrap_or_default();
+                let name = if name.trim().is_empty() {
+                    "untitled.png".to_owned()
+                } else {
+                    name.trim().to_owned()
+                };
+                self.save_to(file::with_image_extension(name.into()));
+            }
+            Some(false) => {
+                self.save_name = None;
+                self.after_save = None;
+            }
+            None => {}
         }
     }
 
@@ -1242,7 +1302,12 @@ impl PaintApp {
                 self.copy(ui.ctx(), true);
             }
             if menu_item(ui, true, "Paste", &Shortcut::command(egui::Key::V).label()) {
-                self.paste_from_clipboard();
+                if platform::WEB {
+                    // Answers later, through `platform::take_pastes`.
+                    platform::read_clipboard();
+                } else {
+                    self.paste_from_clipboard();
+                }
             }
             ui.separator();
             if menu_item(ui, true, "Select all", &select_all) {
@@ -1640,15 +1705,7 @@ impl PaintApp {
     }
 
     fn paste_from_clipboard(&mut self) {
-        let image = arboard::Clipboard::new()
-            .and_then(|mut c| c.get_image())
-            .ok()
-            .map(|img| Image {
-                width: img.width,
-                height: img.height,
-                pixels: img.bytes.as_chunks::<4>().0.to_vec(),
-            })
-            .or_else(|| self.clipboard.clone());
+        let image = platform::clipboard_image().or_else(|| self.clipboard.clone());
         if let Some(image) = image {
             self.paste(image);
         }

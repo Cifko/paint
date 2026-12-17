@@ -7,15 +7,41 @@ edition = "2024"
 
 [dependencies]
 ab_glyph = "0.2"
-arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 dejavu = "2.37"
 eframe = { version = "0.37", features = ["persistence"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 rfd = "0.17"
 serde = { version = "1", features = ["derive"] }
 
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 pollster = "1"
+
+# The browser build (see index.html and Trunk.toml).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "Clipboard",
+    "ClipboardEvent",
+    "ClipboardItem",
+    "DataTransfer",
+    "Document",
+    "Element",
+    "File",
+    "FileList",
+    "HtmlAnchorElement",
+    "HtmlCanvasElement",
+    "Navigator",
+    "Url",
+    "Window",
+] }
 
 # Keep debug builds responsive enough to paint with.
 [profile.dev]

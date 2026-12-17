@@ -1,0 +1,4 @@
+# The browser build: `trunk serve` to try it, `trunk build --release` for dist/.
+[build]
+target = "index.html"
+dist = "dist"
