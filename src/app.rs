@@ -16,7 +16,7 @@ use crate::floating::{Floating, Frame, Handle};
 use crate::history::{Action, History};
 use crate::icons::{self, Icon};
 use crate::platform::{self, Source};
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 use crate::shortcuts::{Action as Command, Shortcut};
 use crate::text::{self, FontFace, TextStyle};
 use crate::titlebar;
@@ -190,21 +190,6 @@ enum Gesture {
         last: Pos2,
     },
 }
-
-const PALETTE: [Color32; 12] = [
-    Color32::BLACK,
-    Color32::from_gray(128),
-    Color32::WHITE,
-    Color32::from_rgb(220, 40, 40),
-    Color32::from_rgb(245, 140, 30),
-    Color32::from_rgb(250, 215, 40),
-    Color32::from_rgb(60, 180, 75),
-    Color32::from_rgb(40, 190, 200),
-    Color32::from_rgb(40, 90, 220),
-    Color32::from_rgb(140, 60, 200),
-    Color32::from_rgb(235, 100, 170),
-    Color32::from_rgb(120, 75, 40),
-];
 
 const TEXTURE_OPTIONS: TextureOptions = TextureOptions {
     magnification: TextureFilter::Nearest,
@@ -1314,8 +1299,17 @@ impl PaintApp {
             ui.separator();
 
             self.color_pair(ui);
-            for c in PALETTE.into_iter().chain([Color32::TRANSPARENT]) {
-                let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+            // The palette's colors can be changed; "clear" after them can't.
+            let slots = (0..self.settings.palette.len()).map(Some).chain([None]);
+            for slot in slots {
+                let c = match slot {
+                    Some(i) => {
+                        let [r, g, b] = self.settings.palette[i];
+                        Color32::from_rgb(r, g, b)
+                    }
+                    None => Color32::TRANSPARENT,
+                };
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
                 swatch(ui.painter(), rect, c);
                 let marked = if c == self.primary {
                     Some(ui.visuals().selection.bg_fill)
@@ -1332,17 +1326,20 @@ impl PaintApp {
                         egui::StrokeKind::Inside,
                     );
                 }
-                if c == Color32::TRANSPARENT {
-                    resp = resp.on_hover_text(
-                        "Clear: fill, brush, shapes and text erase instead of painting",
-                    );
-                }
                 if resp.clicked() {
                     self.primary = c;
                 }
                 // A long press is the touch screen's right click.
                 if resp.secondary_clicked() || resp.long_touched() {
                     self.secondary = c;
+                }
+                match slot {
+                    Some(i) => self.palette_editor(&resp, i),
+                    None => {
+                        resp.on_hover_text(
+                            "Clear: fill, brush, shapes and text erase instead of painting",
+                        );
+                    }
                 }
             }
             ui.separator();
@@ -1376,6 +1373,47 @@ impl PaintApp {
             ui.separator();
             if menu_item(ui, true, "Settings…", "") {
                 self.settings_open = true;
+            }
+        });
+    }
+
+    /// The picker that changes palette color `i`, opened by double-clicking
+    /// its swatch.
+    fn palette_editor(&mut self, swatch: &egui::Response, i: usize) {
+        let open = swatch
+            .double_clicked()
+            .then_some(egui::SetOpenCommand::Bool(true));
+        let popup = egui::Popup::from_response(swatch)
+            .open_memory(open)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        if !popup.is_open() {
+            swatch
+                .clone()
+                .on_hover_text("Double-click to change this color");
+        }
+        popup.show(|ui| {
+            let [r, g, b] = self.settings.palette[i];
+            let old = Color32::from_rgb(r, g, b);
+            let mut color = old;
+            color_picker::show(ui, &mut color, &mut self.settings.color_mode);
+            let default = settings::DEFAULT_PALETTE[i];
+            ui.horizontal(|ui| {
+                let changed = self.settings.palette[i] != default;
+                if ui
+                    .add_enabled(changed, egui::Button::new("Reset this color"))
+                    .clicked()
+                {
+                    color = Color32::from_rgb(default[0], default[1], default[2]);
+                }
+            });
+            if color != old {
+                self.settings.palette[i] = [color.r(), color.g(), color.b()];
+                // Colors picked from this swatch follow it.
+                for picked in [&mut self.primary, &mut self.secondary] {
+                    if *picked == old {
+                        *picked = color;
+                    }
+                }
             }
         });
     }

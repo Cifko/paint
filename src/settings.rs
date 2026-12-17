@@ -103,6 +103,8 @@ pub struct Settings {
     /// Use the desktop's own title bar instead of putting the toolbar there
     /// (Windows and Linux; macOS always merges them).
     pub system_title_bar: bool,
+    /// The toolbar's palette colors (RGB).
+    pub palette: [[u8; 3]; 12],
     /// How the color picker shows the numbers.
     pub color_mode: crate::color_picker::ColorMode,
     /// Shortcuts changed from their defaults (`None` = no shortcut).
@@ -111,6 +113,22 @@ pub struct Settings {
     #[serde(skip)]
     pub capturing: Option<Action>,
 }
+
+/// The palette colors Paint starts with.
+pub const DEFAULT_PALETTE: [[u8; 3]; 12] = [
+    [0, 0, 0],
+    [128, 128, 128],
+    [255, 255, 255],
+    [220, 40, 40],
+    [245, 140, 30],
+    [250, 215, 40],
+    [60, 180, 75],
+    [40, 190, 200],
+    [40, 90, 220],
+    [140, 60, 200],
+    [235, 100, 170],
+    [120, 75, 40],
+];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -126,6 +144,7 @@ impl Default for Settings {
             tool_defaults: ToolDefaults::default(),
             system_title_bar: false,
             color_mode: Default::default(),
+            palette: DEFAULT_PALETTE,
             shortcuts: BTreeMap::new(),
             capturing: None,
         }
@@ -264,6 +283,11 @@ impl Settings {
                                     &mut self.rotation_snap_degrees,
                                     defaults.rotation_snap_degrees,
                                 );
+                                ui.end_row();
+
+                                ui.label("Palette colors");
+                                ui.label("double-click one to change it");
+                                reset(ui, &mut self.palette, defaults.palette);
                                 ui.end_row();
 
                                 ui.label("Smooth brush strokes");

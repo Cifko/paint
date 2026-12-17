@@ -128,6 +128,8 @@ shortcuts**: click it and press the new keys. On macOS, `Ctrl` is `Cmd` and `Alt
 ### Using the tools
 
 **Colors.** Left-click a palette swatch to set color 1, right-click it to set color 2.
+Double-click a swatch to change that palette color; your palette is saved with the
+settings, and each color (or the whole palette, in Settings) can be reset.
 Click either color in the toolbar to open the picker, which shows RGB, HSV or hex
 values.
 
