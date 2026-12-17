@@ -279,6 +279,13 @@ pub struct PaintApp {
     view_gesture: bool,
     /// Snapping stays on without holding its key (for touch screens).
     snap_lock: bool,
+    /// Where the grid tool was pressed, and whether that press placed the
+    /// grid's first corner.
+    grid_press: Option<(Pos2, bool)>,
+    /// Mouse buttons (or the finger) currently pressed; see `raw_input_hook`.
+    buttons_down: Vec<PointerButton>,
+    /// When a finger last touched the screen.
+    last_touch: f64,
     /// A short notice shown at the bottom of the canvas.
     message: Option<(String, Instant)>,
     /// Window title last sent to the OS.
@@ -385,9 +392,12 @@ impl PaintApp {
             dialog: None,
             save_name: None,
             touch_screen: platform::has_touch_screen(),
-            touch: false,
+            touch: platform::has_touch_screen(),
             view_gesture: false,
             snap_lock: false,
+            grid_press: None,
+            buttons_down: Vec::new(),
+            last_touch: f64::NEG_INFINITY,
             message: None,
             title: String::new(),
             center_on: None,
@@ -420,6 +430,28 @@ impl PaintApp {
 }
 
 impl eframe::App for PaintApp {
+    /// In a browser a finger is reported twice, once through pointer events
+    /// and again through touch events, so every tap would press and release
+    /// twice. Drop a press of a button that's already down, and a release of
+    /// one that's already up.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let down = &mut self.buttons_down;
+        raw_input.events.retain(|event| match event {
+            egui::Event::PointerButton {
+                button, pressed, ..
+            } => {
+                let was_down = down.contains(button);
+                if *pressed && !was_down {
+                    down.push(*button);
+                } else if !*pressed && was_down {
+                    down.retain(|b| b != button);
+                }
+                *pressed != was_down
+            }
+            _ => true,
+        });
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.pixels_per_point = ctx.pixels_per_point();
@@ -434,6 +466,27 @@ impl eframe::App for PaintApp {
         }
         if self.tool != Tool::Shape || self.shape_kind != ShapeKind::NGon {
             self.ngon_start = None;
+        }
+        // Whether a finger or a mouse is in use. A quick tap can begin and end
+        // within one frame, so look at the events, not only at what's down.
+        // Only a mouse moves the pointer without touching; a tap's first
+        // event may arrive before the one that says it's a touch.
+        let (touched, moved, now) = ctx.input(|i| {
+            let touched = i.any_touches()
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Touch { .. }));
+            let moved = i
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerMoved(_)));
+            (touched, moved, i.time)
+        });
+        if touched {
+            self.touch = true;
+            self.last_touch = now;
+        } else if moved && now - self.last_touch > 0.5 {
+            self.touch = false;
         }
         self.shortcuts(&ctx);
         let dropped = ctx.input(|i| i.raw.dropped_files.first().cloned());
@@ -754,6 +807,8 @@ impl PaintApp {
         let front = Rect::from_min_size(rect.min, size);
         let back = Rect::from_min_size(rect.min + Vec2::new(10.0, 8.0), size);
         let swap = Rect::from_min_size(rect.min + Vec2::new(31.0, 0.0), Vec2::splat(14.0));
+        // The whole strip beside the swatches swaps: easier to hit with a finger.
+        let swap_area = Rect::from_min_max(Pos2::new(swap.left() - 2.0, rect.top()), rect.max);
 
         // Register the back swatch first so the front one wins where they overlap.
         let back_resp = ui
@@ -763,7 +818,7 @@ impl PaintApp {
             .interact(front, ui.scope_id().with("color1"), Sense::click())
             .on_hover_text("Color 1 (left mouse button). Click to change.");
         let swap_resp = ui
-            .interact(swap, ui.scope_id().with("swap_colors"), Sense::click())
+            .interact(swap_area, ui.scope_id().with("swap_colors"), Sense::click())
             .on_hover_text("Swap colors (X)");
 
         let painter = ui.painter();
@@ -1285,7 +1340,8 @@ impl PaintApp {
                 if resp.clicked() {
                     self.primary = c;
                 }
-                if resp.secondary_clicked() {
+                // A long press is the touch screen's right click.
+                if resp.secondary_clicked() || resp.long_touched() {
                     self.secondary = c;
                 }
             }
@@ -2239,18 +2295,7 @@ impl PaintApp {
     }
 
     fn handle_view_input(&mut self, ui: &egui::Ui, rect: Rect, response: &egui::Response) {
-        let (fingers, any_touch, mouse_moved) = ui.input(|i| {
-            let mouse_moved = i
-                .events
-                .iter()
-                .any(|e| matches!(e, egui::Event::MouseMoved(_)));
-            (i.multi_touch(), i.any_touches(), mouse_moved)
-        });
-        if any_touch {
-            self.touch = true;
-        } else if mouse_moved {
-            self.touch = false;
-        }
+        let (fingers, any_touch) = ui.input(|i| (i.multi_touch(), i.any_touches()));
         if let Some(fingers) = fingers {
             // Two fingers pan and zoom. Whatever the first finger started
             // (e.g. a brush stroke) is taken back.
@@ -2321,7 +2366,13 @@ impl PaintApp {
                     pressed: true,
                     modifiers,
                 } => {
-                    let on_canvas = rect.contains(pos)
+                    // A tap that closes a tool's menu does nothing else.
+                    let now = ctx.input(|i| i.time);
+                    let closes_menu = ctx
+                        .data(|d| d.get_temp::<f64>(tool_menu_open_id()))
+                        .is_some_and(|open_at| now - open_at < 0.2);
+                    let on_canvas = !closes_menu
+                        && rect.contains(pos)
                         && ctx.layer_id_at(pos) == Some(ui.layer_id())
                         && !(self.window_edges && titlebar::edge_at(ctx, pos).is_some());
                     if self.gesture.is_some() || !on_canvas {
@@ -2365,6 +2416,14 @@ impl PaintApp {
                     pressed: false,
                     ..
                 } => {
+                    if let Some((press, first)) = self.grid_press.take()
+                        && self.tool == Tool::Grid
+                        // A plain click that placed the corner ends here; a
+                        // drag from it also sizes the cell.
+                        && !(first && press.distance(pos) < 6.0)
+                    {
+                        self.grid_click(self.to_canvas(rect, pos));
+                    }
                     let ends = match &self.gesture {
                         Some(Gesture::Pan { button: b, .. }) => *b == button,
                         Some(_) => button == self.gesture_button,
@@ -2566,7 +2625,15 @@ impl PaintApp {
                     self.gesture = Some(Gesture::Shape { start });
                 }
             },
-            Tool::Grid => self.grid_click(p),
+            Tool::Grid => {
+                // The first press places the corner; later steps are taken
+                // on release, so each can be a click or the end of a drag.
+                let first = self.grid.is_none();
+                if first {
+                    self.grid_click(p);
+                }
+                self.grid_press = Some((pos, first));
+            }
             Tool::Text => {
                 // A click finishes any text being typed and starts new text there.
                 // The I-beam cursor points with its middle, so the first line is
@@ -2648,6 +2715,7 @@ impl PaintApp {
 
     /// Drops the gesture in progress; a brush stroke is removed again.
     fn abort_gesture(&mut self) {
+        self.grid_press = None;
         if let Some(Gesture::Stroke { op, .. }) = self.gesture.take() {
             let layer_id = op.layer_id;
             if let (Some(tiles), Some(layer)) = (
@@ -3352,6 +3420,11 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool) -> egui::Response 
 /// A list of kinds (shapes, grid shapes) for a tool button. It opens while
 /// the pointer is over the button and stays open while the pointer is over
 /// the list. Returns the kind picked.
+/// Holds the time a tool's menu was last seen open.
+fn tool_menu_open_id() -> egui::Id {
+    egui::Id::unique("tool_menu_open")
+}
+
 fn hover_menu<K: Copy + PartialEq>(
     ui: &mut egui::Ui,
     touch: bool,
@@ -3370,11 +3443,18 @@ fn hover_menu<K: Copy + PartialEq>(
     let pointer = ctx.input(|i| i.pointer.hover_pos());
     let over = |r: Rect| pointer.is_some_and(|p| r.expand(4.0).contains(p));
     let outside = !over(anchor) && !(open && menu_rect.is_some_and(over));
+    if open {
+        // Lets the canvas know that a tap now only closes this menu: a tap
+        // arrives as a move and then a press, possibly a frame apart, and the
+        // move alone can close the menu before the press is seen.
+        let now = ctx.input(|i| i.time);
+        ctx.data_mut(|d| d.insert_temp(tool_menu_open_id(), now));
+    }
     if touch {
-        // Nothing hovers on a touch screen: a tap on the button opens (or
-        // closes) the menu, a tap elsewhere closes it.
+        // Nothing hovers on a touch screen: a tap on the button opens the
+        // menu, a tap elsewhere closes it.
         if button.clicked() {
-            open = !open;
+            open = true;
         } else if outside && ctx.input(|i| i.pointer.any_pressed()) {
             open = false;
         }

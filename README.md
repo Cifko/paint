@@ -74,7 +74,10 @@ there:
   keeping proportions.
 - Tap the shape or grid tool to open its menu of kinds.
 - The Layers panel starts collapsed on a small screen; tap its title to open it.
-- Color 2 has no right mouse button to paint with: swap the colors with the ⇄ button.
+- Long-press a palette color to make it color 2. To paint with color 2, swap the two
+  colors with the ⇄ button next to them.
+- The grid can be dragged out: drag once for the size of a cell, then drag again for
+  the size of the whole grid.
 
 **On your computer:** ready-made builds for Windows, Linux and macOS are on the
 [Releases](https://github.com/cifko/paint/releases) page. The macOS app isn't signed,
@@ -140,7 +143,7 @@ or from end to end for a line or an arrow (the arrow points where you let go). T
 
 **Grid.** Pick rectangles, triangles or hexagons from the grid button's menu. Click
 where the grid starts, size one cell and click, then size the whole grid and click
-again. As many whole cells as fit are drawn: a 3×7 cell in a 10×20 area gives 3×2
+again (or drag for each of the two sizes). As many whole cells as fit are drawn: a 3×7 cell in a 10×20 area gives 3×2
 cells. The count is shown while you move.
 
 **Text.** Click where the text starts and type, like in a text editor. There's no
