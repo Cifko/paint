@@ -56,6 +56,8 @@ struct TextEdit {
     /// Top-left corner of the first line.
     origin: [i32; 2],
     buffer: text::Buffer,
+    /// Characters at the caret that an on-screen keyboard is still composing.
+    composing: usize,
 }
 
 /// What the preview layer currently shows.
@@ -268,6 +270,15 @@ pub struct PaintApp {
     dialog: Option<FileDialog>,
     /// The file name being asked for before a download (browser only).
     save_name: Option<String>,
+    /// The device is known to have a touch screen.
+    touch_screen: bool,
+    /// The last input came from a finger, not a mouse.
+    touch: bool,
+    /// Two fingers are (or were, until all lift) panning and zooming the
+    /// view; pointer input is ignored meanwhile.
+    view_gesture: bool,
+    /// Snapping stays on without holding its key (for touch screens).
+    snap_lock: bool,
     /// A short notice shown at the bottom of the canvas.
     message: Option<(String, Instant)>,
     /// Window title last sent to the OS.
@@ -373,6 +384,10 @@ impl PaintApp {
             after_save: None,
             dialog: None,
             save_name: None,
+            touch_screen: platform::has_touch_screen(),
+            touch: false,
+            view_gesture: false,
+            snap_lock: false,
             message: None,
             title: String::new(),
             center_on: None,
@@ -642,13 +657,49 @@ impl PaintApp {
     }
 
     fn text_keys(&mut self, ctx: &egui::Context) {
+        if let Some(edit) = &self.text_edit {
+            // Tells the platform that text is being typed here, which brings
+            // up the on-screen keyboard on phones and tablets.
+            let at = self.to_screen(self.canvas_rect, edit.origin.map(|v| v as f32));
+            let caret = Rect::from_min_size(at, Vec2::new(1.0, 20.0));
+            ctx.output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput {
+                    purpose: Default::default(),
+                    rect: caret,
+                    cursor_rect: caret,
+                    should_interrupt_composition: false,
+                });
+            });
+        }
         let events = ctx.input(|i| i.events.clone());
         for event in events {
             let Some(edit) = &mut self.text_edit else {
                 return;
             };
             let b = &mut edit.buffer;
+            // What an on-screen keyboard is composing (a word in progress)
+            // is shown as typed and replaced as it changes.
+            let uncompose = |b: &mut text::Buffer, composing: &mut usize| {
+                for _ in 0..std::mem::take(composing) {
+                    b.backspace();
+                }
+            };
             match event {
+                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                    uncompose(b, &mut edit.composing);
+                    b.insert(&text);
+                    edit.composing = text.chars().count();
+                }
+                egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
+                    uncompose(b, &mut edit.composing);
+                    b.insert(&text);
+                }
+                egui::Event::Ime(egui::ImeEvent::DeleteSurrounding { before_chars, .. }) => {
+                    uncompose(b, &mut edit.composing);
+                    for _ in 0..before_chars {
+                        b.backspace();
+                    }
+                }
                 egui::Event::Text(s) | egui::Event::Paste(s) => {
                     let s: String = s
                         .chars()
@@ -1147,6 +1198,12 @@ impl PaintApp {
                 [44.0, 28.0],
                 egui::Label::new(format!("{:.0}%", self.zoom * 100.0)),
             );
+            if self.touch_screen || self.touch || self.snap_lock {
+                // Stands in for holding the snap key, which a touch screen lacks.
+                ui.toggle_value(&mut self.snap_lock, "Snap").on_hover_text(
+                    "Keep snapping on: squares and circles, angle steps, proportions",
+                );
+            }
             ui.separator();
             for (tool, name, key, icon) in Tool::ALL {
                 // The grid and shape buttons show the chosen kind.
@@ -1170,12 +1227,12 @@ impl PaintApp {
                 if tool == Tool::Grid
                     && let Some(kind) = hover_menu(
                         ui,
+                        self.touch,
                         &button,
                         &title,
                         &GridKind::ALL,
                         self.grid_kind,
-                        grid_icon,
-                        GridKind::label,
+                        |kind| (grid_icon(kind), kind.label()),
                     )
                 {
                     if self.grid_kind != kind {
@@ -1187,12 +1244,12 @@ impl PaintApp {
                 if tool == Tool::Shape
                     && let Some(kind) = hover_menu(
                         ui,
+                        self.touch,
                         &button,
                         &title,
                         &ShapeKind::ALL,
                         self.shape_kind,
-                        shape_icon,
-                        ShapeKind::label,
+                        |kind| (shape_icon(kind), kind.label()),
                     )
                 {
                     self.shape_kind = kind;
@@ -1506,8 +1563,13 @@ impl PaintApp {
         // Collapsing animates the height; animate the width alongside it,
         // between the collapsed (title only) and expanded widths.
         let id = egui::Id::unique("layers_window");
+        // On a phone-sized screen the panel would cover the canvas: it starts
+        // collapsed there.
+        let default_open = ctx.content_rect().width() >= 600.0;
         let openness = egui::collapsing_header::CollapsingState::load(ctx, id.with("collapsing"))
-            .map_or(1.0, |state| state.openness(ctx));
+            .map_or(if default_open { 1.0 } else { 0.0 }, |state| {
+                state.openness(ctx)
+            });
         let (collapsed, expanded) = self.layers_widths;
         // Until the window has been collapsed once, estimate that width from
         // its title bar: collapse button, gap, title and margins.
@@ -1519,7 +1581,10 @@ impl PaintApp {
             Pos2::new(ctx.content_rect().left(), self.toolbar_bottom),
             ctx.content_rect().max,
         );
-        let mut window = egui::Window::new("Layers").id(id).constrain_to(area);
+        let mut window = egui::Window::new("Layers")
+            .id(id)
+            .default_open(default_open)
+            .constrain_to(area);
         let mut animating = false;
         if openness > 0.0
             && openness < 1.0
@@ -1847,7 +1912,8 @@ impl PaintApp {
         self.shown_handles(&frame)
             .into_iter()
             .map(|(h, at)| (h, self.to_screen(rect, at).distance(pos)))
-            .filter(|&(_, d)| d <= 8.0)
+            // Fingers are less precise than a mouse pointer.
+            .filter(|&(_, d)| d <= if self.touch { 18.0 } else { 8.0 })
             // A pivot parked on another handle (e.g. a corner) wins, so it
             // can always be picked up again.
             .min_by_key(|&(h, d)| (h != Handle::Pivot, (d * 16.0) as i32))
@@ -2125,7 +2191,7 @@ impl PaintApp {
     }
 
     fn square_held(&self) -> bool {
-        self.settings.square_modifier.is_held(self.modifiers)
+        self.snap_lock || self.settings.square_modifier.is_held(self.modifiers)
     }
 
     /// Pixel corner under `p`, moved to make a square with `start` if the
@@ -2173,6 +2239,39 @@ impl PaintApp {
     }
 
     fn handle_view_input(&mut self, ui: &egui::Ui, rect: Rect, response: &egui::Response) {
+        let (fingers, any_touch, mouse_moved) = ui.input(|i| {
+            let mouse_moved = i
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::MouseMoved(_)));
+            (i.multi_touch(), i.any_touches(), mouse_moved)
+        });
+        if any_touch {
+            self.touch = true;
+        } else if mouse_moved {
+            self.touch = false;
+        }
+        if let Some(fingers) = fingers {
+            // Two fingers pan and zoom. Whatever the first finger started
+            // (e.g. a brush stroke) is taken back.
+            if !self.view_gesture && rect.contains(fingers.start_pos) {
+                self.view_gesture = true;
+                self.abort_gesture();
+            }
+            if self.view_gesture {
+                let anchor = fingers.center_pos;
+                let before = self.to_canvas(rect, anchor - fingers.translation_delta);
+                self.zoom = (self.zoom * fingers.zoom_delta).clamp(0.02, 64.0);
+                let after = self.to_canvas(rect, anchor);
+                self.offset += Vec2::new(before[0] - after[0], before[1] - after[1]);
+            }
+            return;
+        }
+        if self.view_gesture {
+            // Until every finger is up, so the last one doesn't start drawing.
+            self.view_gesture = any_touch;
+            return;
+        }
         if !response.hovered() {
             return;
         }
@@ -2209,6 +2308,9 @@ impl PaintApp {
         let (events, space, modifiers) =
             ui.input(|i| (i.events.clone(), i.key_down(Key::Space), i.modifiers));
         self.modifiers = modifiers;
+        if self.view_gesture {
+            return;
+        }
         let ctx = ui.ctx();
         for event in events {
             match event {
@@ -2474,6 +2576,7 @@ impl PaintApp {
                 self.text_edit = Some(TextEdit {
                     origin: [p[0].round() as i32, (p[1] - half_line).round() as i32],
                     buffer: text::Buffer::default(),
+                    composing: 0,
                 });
             }
             Tool::Fill => {
@@ -2541,6 +2644,22 @@ impl PaintApp {
             }
         }
         self.commit(op);
+    }
+
+    /// Drops the gesture in progress; a brush stroke is removed again.
+    fn abort_gesture(&mut self) {
+        if let Some(Gesture::Stroke { op, .. }) = self.gesture.take() {
+            let layer_id = op.layer_id;
+            if let (Some(tiles), Some(layer)) = (
+                op.finish(),
+                self.layers.iter_mut().find(|l| l.id == layer_id),
+            ) {
+                for (key, tile) in tiles {
+                    layer.swap_tile(key, tile);
+                }
+                self.thumbs_dirty = true;
+            }
+        }
     }
 
     fn finish_gesture(&mut self) {
@@ -3235,12 +3354,12 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool) -> egui::Response 
 /// the list. Returns the kind picked.
 fn hover_menu<K: Copy + PartialEq>(
     ui: &mut egui::Ui,
+    touch: bool,
     button: &egui::Response,
     title: &str,
     kinds: &[K],
     current: K,
-    icon: fn(K) -> Icon,
-    label: fn(K) -> &'static str,
+    describe: fn(K) -> (Icon, &'static str),
 ) -> Option<K> {
     let ctx = ui.ctx().clone();
     let id = button.id.with("hover_menu");
@@ -3250,9 +3369,18 @@ fn hover_menu<K: Copy + PartialEq>(
     let anchor = button.rect;
     let pointer = ctx.input(|i| i.pointer.hover_pos());
     let over = |r: Rect| pointer.is_some_and(|p| r.expand(4.0).contains(p));
-    if button.hovered() {
+    let outside = !over(anchor) && !(open && menu_rect.is_some_and(over));
+    if touch {
+        // Nothing hovers on a touch screen: a tap on the button opens (or
+        // closes) the menu, a tap elsewhere closes it.
+        if button.clicked() {
+            open = !open;
+        } else if outside && ctx.input(|i| i.pointer.any_pressed()) {
+            open = false;
+        }
+    } else if button.hovered() {
         open = true;
-    } else if !over(anchor) && !(open && menu_rect.is_some_and(over)) {
+    } else if outside {
         open = false;
     }
 
@@ -3279,11 +3407,12 @@ fn hover_menu<K: Copy + PartialEq>(
                         let text_color = visuals.text_color();
                         let icon_rect =
                             Rect::from_min_size(row.min + Vec2::new(4.0, 3.0), Vec2::splat(20.0));
-                        icons::paint(ui.painter(), icon_rect, icon(kind), text_color);
+                        let (icon, label) = describe(kind);
+                        icons::paint(ui.painter(), icon_rect, icon, text_color);
                         ui.painter().text(
                             row.left_center() + Vec2::new(30.0, 0.0),
                             Align2::LEFT_CENTER,
-                            label(kind),
+                            label,
                             egui::FontId::proportional(14.0),
                             text_color,
                         );

@@ -68,6 +68,14 @@ there:
   permission to read the clipboard.
 - The window buttons and the title bar belong to the browser.
 
+**On a phone or tablet:** the same page works with touch.
+- One finger draws; two fingers pan and zoom.
+- **Snap** in the toolbar stands in for holding `Shift`: squares and circles, angle steps,
+  keeping proportions.
+- Tap the shape or grid tool to open its menu of kinds.
+- The Layers panel starts collapsed on a small screen; tap its title to open it.
+- Color 2 has no right mouse button to paint with: swap the colors with the ⇄ button.
+
 **On your computer:** ready-made builds for Windows, Linux and macOS are on the
 [Releases](https://github.com/cifko/paint/releases) page. The macOS app isn't signed,
 so macOS may refuse to open it at first: right-click it and choose **Open**, or run

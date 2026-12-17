@@ -49,6 +49,11 @@ mod imp {
     /// Nothing to set up on the desktop.
     pub fn install(_ctx: &eframe::egui::Context) {}
 
+    /// Only known once a finger touches the window.
+    pub fn has_touch_screen() -> bool {
+        false
+    }
+
     /// The desktop app asks about unsaved changes itself.
     pub fn set_unsaved(_unsaved: bool) {}
 
@@ -125,6 +130,11 @@ mod imp {
         static CONTEXT: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
         /// Whether closing the page would lose work.
         static UNSAVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether the device has a touch screen (a phone, tablet or touch laptop).
+    pub fn has_touch_screen() -> bool {
+        web_sys::window().is_some_and(|w| w.navigator().max_touch_points() > 0)
     }
 
     /// Tells the page whether to warn before it's closed or reloaded.
