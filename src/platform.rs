@@ -49,6 +49,9 @@ mod imp {
     /// Nothing to set up on the desktop.
     pub fn install(_ctx: &eframe::egui::Context) {}
 
+    /// The desktop app asks about unsaved changes itself.
+    pub fn set_unsaved(_unsaved: bool) {}
+
     /// Runs a dialog off the UI thread, which must never block on it (on
     /// Linux it goes through the desktop portal, which may be slow or missing).
     fn run_dialog(
@@ -120,6 +123,13 @@ mod imp {
         /// Pastes seen by the page, waiting for the app to pick them up.
         static PASTES: RefCell<Vec<Paste>> = const { RefCell::new(Vec::new()) };
         static CONTEXT: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
+        /// Whether closing the page would lose work.
+        static UNSAVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Tells the page whether to warn before it's closed or reloaded.
+    pub fn set_unsaved(unsaved: bool) {
+        UNSAVED.set(unsaved);
     }
 
     fn queue(paste: Paste) {
@@ -161,6 +171,39 @@ mod imp {
         }
         // The listener lives as long as the page.
         on_paste.forget();
+
+        // eframe leaves these to the browser, which would reset the page
+        // zoom (Ctrl+0) or select the whole page (Ctrl+A) under our shortcuts.
+        let on_key =
+            Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(|event: web_sys::KeyboardEvent| {
+                let ours = matches!(
+                    event.key().as_str(),
+                    "0" | "a" | "A" | "y" | "Y" | "z" | "Z"
+                );
+                if ours && (event.ctrl_key() || event.meta_key()) {
+                    event.prevent_default();
+                }
+            });
+        // The browser asks before closing a page with unsaved work.
+        let on_close = Closure::<dyn FnMut(web_sys::Event)>::new(|event: web_sys::Event| {
+            if UNSAVED.get() {
+                event.prevent_default();
+            }
+        });
+        if let Some(window) = web_sys::window() {
+            // In the capture phase: eframe stops the event further down.
+            let _ = window.add_event_listener_with_callback_and_bool(
+                "keydown",
+                on_key.as_ref().unchecked_ref(),
+                true,
+            );
+            let _ = window.add_event_listener_with_callback(
+                "beforeunload",
+                on_close.as_ref().unchecked_ref(),
+            );
+        }
+        on_key.forget();
+        on_close.forget();
     }
 
     pub fn take_pastes() -> Vec<Paste> {

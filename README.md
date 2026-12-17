@@ -57,7 +57,18 @@
 
 ## Getting started
 
-Ready-made builds for Windows, Linux and macOS are on the
+**In the browser:** open <https://cifko.github.io/paint/>. Nothing to install, and
+nothing is uploaded: Paint runs entirely in the page. A few things work differently
+there:
+- **Open** uses the browser's file picker (or drop a file on the page), and **Save**
+  downloads the image after asking for its name.
+- **New** is `Alt+N` and **back to 100%** is `Alt+0`, because browsers keep `Ctrl+N` and
+  `Ctrl+1` for themselves.
+- Pasting images with `Ctrl+V` works everywhere; **Edit → Paste** needs the browser's
+  permission to read the clipboard.
+- The window buttons and the title bar belong to the browser.
+
+**On your computer:** ready-made builds for Windows, Linux and macOS are on the
 [Releases](https://github.com/cifko/paint/releases) page. The macOS app isn't signed,
 so macOS may refuse to open it at first: right-click it and choose **Open**, or run
 `xattr -dr com.apple.quarantine Paint.app`.
@@ -188,6 +199,7 @@ cargo fmt
 | `src/text.rs` | Fonts, text layout and editing |
 | `src/shortcuts.rs` | Rebindable keyboard shortcuts |
 | `src/settings.rs` | Settings, saved between runs |
+| `src/platform.rs` | What differs between desktop and browser: files and the clipboard |
 | `src/titlebar.rs` | The toolbar as the title bar: moving, resizing, window buttons |
 | `src/desktop.rs` | The Linux desktop entry and icons |
 
@@ -195,6 +207,22 @@ The Windows screenshot above is taken by the `Screenshots` workflow: it opens
 `docs/screenshots/demo.png` in a release build on a Windows runner and attaches the
 capture to the run as the `windows-screenshot` artifact, to download and commit as
 `docs/screenshots/windows.png`.
+
+### Browser version
+
+The browser version is the same code compiled to WebAssembly; `src/platform.rs` holds
+what differs (files and the clipboard). To try it locally, install
+[Trunk](https://trunkrs.dev) and the wasm target, then run `trunk serve`:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install --locked trunk
+trunk serve            # http://localhost:8080
+```
+
+The **Web** workflow builds it and publishes it with GitHub Pages on every push to
+`main`. Pages has to be turned on once: repository **Settings → Pages → Source:
+GitHub Actions**.
 
 ### Releasing
 

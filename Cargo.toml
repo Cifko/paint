@@ -8,7 +8,6 @@ edition = "2024"
 [dependencies]
 ab_glyph = "0.2"
 dejavu = "2.37"
-eframe = { version = "0.37", features = ["persistence"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 rfd = "0.17"
 serde = { version = "1", features = ["derive"] }
@@ -16,6 +15,7 @@ serde = { version = "1", features = ["derive"] }
 web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { version = "0.37", features = ["persistence"] }
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -23,6 +23,13 @@ pollster = "1"
 
 # The browser build (see index.html and Trunk.toml).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# WebGL instead of the desktop's wgpu renderer: a much smaller download.
+eframe = { version = "0.37", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "links",
+    "persistence",
+] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -38,6 +45,8 @@ web-sys = { version = "0.3", features = [
     "FileList",
     "HtmlAnchorElement",
     "HtmlCanvasElement",
+    "KeyboardEvent",
+    "Event",
     "Navigator",
     "Url",
     "Window",
@@ -52,6 +61,16 @@ opt-level = 2
 
 [profile.release]
 lto = "thin"
+
+# The browser build: optimized for download size.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+# Keeps the section listing the wasm features used, which wasm-opt needs.
+strip = "debuginfo"
 
 [dev-dependencies]
 ron = "0.12"

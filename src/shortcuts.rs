@@ -3,6 +3,8 @@
 use eframe::egui::{Event, Key, Modifiers};
 use serde::{Deserialize, Serialize};
 
+use crate::platform::WEB;
+
 /// Everything that can be bound to a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Action {
@@ -66,6 +68,10 @@ impl Action {
     pub fn default_shortcut(self) -> Option<Shortcut> {
         use Key::*;
         let s = match self {
+            // A browser keeps Ctrl+N (new window) and Ctrl+1 (first tab) to
+            // itself, so the web build uses Alt for these two.
+            Self::New if WEB => Shortcut::alt(N),
+            Self::ResetView if WEB => Shortcut::alt(Num0),
             Self::ToolBrush => Shortcut::key(B),
             Self::ToolEraser => Shortcut::key(E),
             Self::ToolFill => Shortcut::key(G),
@@ -118,6 +124,13 @@ impl Shortcut {
     pub const fn command(key: Key) -> Self {
         Self {
             command: true,
+            ..Self::key(key)
+        }
+    }
+
+    pub const fn alt(key: Key) -> Self {
+        Self {
+            alt: true,
             ..Self::key(key)
         }
     }

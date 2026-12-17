@@ -2,3 +2,6 @@
 [build]
 target = "index.html"
 dist = "dist"
+cargo_profile = "web"
+# Relative links, so the page works under any address (e.g. /paint/ on GitHub Pages).
+public_url = "./"

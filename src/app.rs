@@ -449,6 +449,7 @@ impl eframe::App for PaintApp {
         self.confirm_window(&ctx);
         self.message_popup(&ctx);
         self.update_title(&ctx);
+        platform::set_unsaved(self.unsaved());
         if self.window_edges {
             titlebar::resize_edges(&ctx);
         }

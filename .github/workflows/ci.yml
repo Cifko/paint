@@ -35,3 +35,17 @@ jobs:
         with:
           name: Paint-macos
           path: target/Paint-macos.zip
+
+  # The browser build has its own code paths (src/platform.rs).
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web
+      - run: cargo clippy --target wasm32-unknown-unknown -- -D warnings
