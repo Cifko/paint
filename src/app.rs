@@ -267,6 +267,8 @@ pub struct PaintApp {
     /// Where the grid tool was pressed, and whether that press placed the
     /// grid's first corner.
     grid_press: Option<(Pos2, bool)>,
+    /// The screen is phone-sized: tool options go into the top bar.
+    compact: bool,
     /// Mouse buttons (or the finger) currently pressed; see `raw_input_hook`.
     buttons_down: Vec<PointerButton>,
     /// When a finger last touched the screen.
@@ -381,6 +383,7 @@ impl PaintApp {
             view_gesture: false,
             snap_lock: false,
             grid_press: None,
+            compact: false,
             buttons_down: Vec::new(),
             last_touch: f64::NEG_INFINITY,
             message: None,
@@ -488,8 +491,15 @@ impl eframe::App for PaintApp {
         }
         self.window_edges = custom_title_bar && titlebar::DRAWS_CONTROLS;
         let title = self.title.clone();
+        // On a phone-sized screen the tool's options go into the top bar
+        // instead of a panel over the canvas.
+        self.compact = ctx.content_rect().width() < 600.0;
         let toolbar = egui::Panel::top("toolbar").show(ui, |ui| {
             titlebar::show(ui, custom_title_bar, &title, |ui| self.toolbar(ui));
+            if self.compact && self.has_tool_options() {
+                ui.separator();
+                self.options_bar(ui);
+            }
         });
         self.toolbar_bottom = toolbar.response.rect.bottom();
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_area(ui));
@@ -1200,6 +1210,10 @@ impl PaintApp {
         widgets.hovered.bg_stroke = Stroke::NONE;
         // Text buttons as tall as the tool icons, so everything lines up.
         ui.spacing_mut().interact_size.y = 28.0;
+        if self.compact {
+            // Tighter, so a phone-width screen needs one row less.
+            ui.spacing_mut().item_spacing.x = 4.0;
+        }
         // Wraps onto a second row when the window is too narrow.
         ui.horizontal_wrapped(|ui| {
             self.file_menu(ui);
@@ -1489,8 +1503,114 @@ impl PaintApp {
     /// The side panel with the current tool's options. It only shows what
     /// the tool uses, hides when there's nothing to show, and animates its
     /// height (and fades) when that changes.
+    /// Whether the current tool has anything to show in its options.
+    fn has_tool_options(&self) -> bool {
+        self.tool != Tool::Select || self.floating.is_some()
+    }
+
+    /// What the grid tool expects next.
+    fn grid_hint(&self) -> &'static str {
+        match (&self.grid, self.touch) {
+            (None, false) => "Click to start the first cell",
+            (Some(GridState::Cell { .. }), false) => "Click to set the cell size",
+            (Some(GridState::Grid { .. }), false) => "Click to set the grid size",
+            (None, true) => "Drag to size one cell",
+            (Some(GridState::Cell { .. }), true) => "Tap to set the cell size",
+            (Some(GridState::Grid { .. }), true) => "Drag to size the grid",
+        }
+    }
+
+    /// A reminder of how the current tool works, shown over the canvas on
+    /// small screens (where the side panel that normally has it is gone).
+    fn tool_hint(&self) -> Option<&'static str> {
+        match self.tool {
+            Tool::Grid => Some(self.grid_hint()),
+            Tool::Shape if self.shape_kind == ShapeKind::Polyline => {
+                Some("Tap to add points; double-tap to finish")
+            }
+            _ => None,
+        }
+    }
+
+    /// The current tool's options as one compact row (wrapping if needed),
+    /// for small screens. The same controls as [`Self::brush_panel`].
+    fn options_bar(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().slider_width = 56.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.horizontal_wrapped(|ui| {
+            if self.tool != Tool::Select {
+                let uses_size = self.tool != Tool::Fill;
+                let brush = match self.tool {
+                    Tool::Eraser => &mut self.eraser_brush,
+                    Tool::Text => &mut self.text_brush,
+                    _ => &mut self.paint_brush,
+                };
+                if uses_size {
+                    ui.label("Size");
+                    ui.add(
+                        egui::Slider::new(&mut brush.size, MIN_SIZE..=MAX_SIZE)
+                            .logarithmic(true)
+                            .max_decimals(0),
+                    );
+                }
+                ui.label("Opacity");
+                let mut pct = brush.opacity * 100.0;
+                ui.add(
+                    egui::Slider::new(&mut pct, 1.0..=100.0)
+                        .max_decimals(0)
+                        .suffix("%"),
+                );
+                brush.opacity = pct / 100.0;
+                if self.tool == Tool::Shape && self.shape_kind == ShapeKind::NGon {
+                    ui.label("Sides");
+                    ui.add(egui::Slider::new(&mut self.ngon_sides, 3..=20));
+                }
+            }
+            match self.tool {
+                Tool::Fill => {
+                    ui.label("Tolerance");
+                    ui.add(egui::DragValue::new(&mut self.fill_tolerance).range(0..=255));
+                }
+                Tool::Shape if self.shape_kind.can_fill() => {
+                    ui.checkbox(&mut self.fill_shapes, "Filled");
+                }
+                Tool::Text => {
+                    egui::ComboBox::from_id_salt("font")
+                        .width(64.0)
+                        .selected_text(self.text_face.label())
+                        .show_ui(ui, |ui| {
+                            for f in FontFace::ALL {
+                                ui.selectable_value(&mut self.text_face, f, f.label());
+                            }
+                        });
+                }
+                // Hints are shown over the canvas instead: see `tool_hint`.
+                _ => {}
+            }
+            if let Some(f) = &self.floating {
+                if f.keyable {
+                    ui.checkbox(
+                        &mut self.settings.paste_secondary_transparent,
+                        "Color 2 → clear",
+                    );
+                }
+                if ui.button("Place").clicked() {
+                    self.place_floating();
+                }
+                if ui.button("Cancel").clicked() {
+                    self.cancel_floating();
+                }
+            }
+        });
+    }
+
     fn brush_window(&mut self, ctx: &egui::Context) {
-        let has_content = self.tool != Tool::Select || self.floating.is_some();
+        if self.compact {
+            // Shown in the top bar instead: see `options_bar`.
+            self.panel_rects[0] = None;
+            return;
+        }
+        let has_content = self.has_tool_options();
         let height_id = egui::Id::unique("brush_panel_height");
         let measured: Option<f32> = ctx.data(|d| d.get_temp(height_id));
         let target = if has_content {
@@ -1624,11 +1744,7 @@ impl PaintApp {
             }
             Tool::Grid => {
                 section(ui);
-                ui.small(match self.grid {
-                    None => "Click to start the first cell",
-                    Some(GridState::Cell { .. }) => "Click to set the cell size",
-                    Some(GridState::Grid { .. }) => "Click to set the grid size",
-                });
+                ui.small(self.grid_hint());
             }
             _ => {}
         }
@@ -1998,6 +2114,14 @@ impl PaintApp {
             .into_iter()
             .filter(|(h, _)| !(hide_pivot && *h == Handle::Pivot))
             .collect()
+    }
+
+    fn info_at(&self, canvas: Rect, pointer: Pos2) -> InfoAt {
+        if self.touch {
+            InfoAt::Top(canvas)
+        } else {
+            InfoAt::Pointer(pointer)
+        }
     }
 
     /// The transform handle under screen point `pos`, if any.
@@ -3133,6 +3257,15 @@ impl PaintApp {
         let pointer = ui.input(|i| i.pointer.latest_pos());
         let color = self.preview_color();
         let pen = Stroke::new(self.brush().size * self.scale(), color);
+        // On small screens the tool's hint sits where the size label goes,
+        // while nothing is being drawn.
+        let idle = self.gesture.is_none() && !ui.input(|i| i.pointer.any_down());
+        if self.compact
+            && idle
+            && let Some(hint) = self.tool_hint()
+        {
+            info_label(&painter, InfoAt::Top(rect), hint.to_owned());
+        }
         // Rectangle preview, and the size of whatever rectangle is being dragged.
         if let Some(pos) = pointer {
             let p = self.to_canvas(rect, pos);
@@ -3147,26 +3280,50 @@ impl PaintApp {
                             painter.rect_stroke(sr, 0.0, pen, egui::StrokeKind::Middle);
                         }
                     }
-                    info_label(&painter, pos, format!("{} × {}", r.width(), r.height()));
+                    info_label(
+                        &painter,
+                        self.info_at(rect, pos),
+                        format!("{} × {}", r.width(), r.height()),
+                    );
                 }
                 Some(Gesture::Line { start }) => {
-                    info_label(&painter, pos, line_info(*start, self.line_end(*start, p)));
+                    info_label(
+                        &painter,
+                        self.info_at(rect, pos),
+                        line_info(*start, self.line_end(*start, p)),
+                    );
                 }
                 Some(Gesture::NGon { start, .. }) => {
-                    info_label(&painter, pos, line_info(*start, self.ngon_end(*start, p)));
+                    info_label(
+                        &painter,
+                        self.info_at(rect, pos),
+                        line_info(*start, self.ngon_end(*start, p)),
+                    );
                 }
                 None if self.ngon_start.is_some() => {
                     let start = self.ngon_start.expect("checked above");
-                    info_label(&painter, pos, line_info(start, self.ngon_end(start, p)));
+                    info_label(
+                        &painter,
+                        self.info_at(rect, pos),
+                        line_info(start, self.ngon_end(start, p)),
+                    );
                 }
                 None if self.polyline.is_some() => {
                     let poly = self.polyline.as_ref().expect("checked above");
                     let last = *poly.points.last().expect("polylines have a point");
-                    info_label(&painter, pos, line_info(last, self.line_end(last, p)));
+                    info_label(
+                        &painter,
+                        self.info_at(rect, pos),
+                        line_info(last, self.line_end(last, p)),
+                    );
                 }
                 Some(Gesture::Select { .. }) => {
                     if let Some(sel) = self.selection {
-                        info_label(&painter, pos, format!("{} × {}", sel.width(), sel.height()));
+                        info_label(
+                            &painter,
+                            self.info_at(rect, pos),
+                            format!("{} × {}", sel.width(), sel.height()),
+                        );
                     }
                 }
                 _ => {}
@@ -3197,7 +3354,7 @@ impl PaintApp {
                     self.paint_segments(&painter, rect, &segments, pen);
                     info_label(
                         &painter,
-                        pos,
+                        self.info_at(rect, pos),
                         format!("cell {} × {}", r.width(), r.height()),
                     );
                 }
@@ -3216,7 +3373,11 @@ impl PaintApp {
                         self.paint_segments(&painter, rect, &segments, pen);
                     }
                     let what = kind.label().to_lowercase();
-                    info_label(&painter, pos, format!("{cols} × {rows} {what}"));
+                    info_label(
+                        &painter,
+                        self.info_at(rect, pos),
+                        format!("{cols} × {rows} {what}"),
+                    );
                 }
             }
         }
@@ -3372,12 +3533,28 @@ fn draw_text(op: &mut PaintOp, layer: &mut Layer, origin: [i32; 2], style: TextS
 }
 
 /// Draws a small text label with a background next to the pointer.
-fn info_label(painter: &egui::Painter, pointer: Pos2, text: String) {
+fn info_label(painter: &egui::Painter, at: InfoAt, text: String) {
     let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), Color32::WHITE);
-    let pos = pointer + Vec2::new(16.0, 16.0);
+    let pos = match at {
+        InfoAt::Pointer(pointer) => pointer + Vec2::new(16.0, 16.0),
+        InfoAt::Top(canvas) => Pos2::new(
+            canvas.center().x - galley.size().x / 2.0,
+            canvas.top() + 12.0,
+        ),
+    };
     let bg = Rect::from_min_size(pos, galley.size()).expand(4.0);
     painter.rect_filled(bg, 4.0, Color32::from_black_alpha(190));
     painter.galley(pos, galley, Color32::WHITE);
+}
+
+/// Where the size of what's being drawn is shown.
+#[derive(Clone, Copy)]
+enum InfoAt {
+    /// Beside the mouse pointer.
+    Pointer(Pos2),
+    /// At the top of the canvas: a finger (and the hand behind it) would
+    /// cover a label next to it.
+    Top(Rect),
 }
 
 /// A square toolbar button showing an icon.

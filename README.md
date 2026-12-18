@@ -74,6 +74,9 @@ there:
   keeping proportions.
 - Tap the shape or grid tool to open its menu of kinds.
 - The Layers panel starts collapsed on a small screen; tap its title to open it.
+- On a small screen the tool's options (size, opacity, …) are a row in the top bar
+  instead of a panel over the canvas, and sizes are shown at the top of the canvas
+  rather than under your finger.
 - Long-press a palette color to make it color 2. To paint with color 2, swap the two
   colors with the ⇄ button next to them.
 - The grid can be dragged out: drag once for the size of a cell, then drag again for
