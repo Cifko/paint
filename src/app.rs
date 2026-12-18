@@ -493,13 +493,9 @@ impl eframe::App for PaintApp {
         let title = self.title.clone();
         // On a phone-sized screen the tool's options go into the top bar
         // instead of a panel over the canvas.
-        self.compact = ctx.content_rect().width() < 600.0;
+        self.compact = is_small_screen(&ctx);
         let toolbar = egui::Panel::top("toolbar").show(ui, |ui| {
             titlebar::show(ui, custom_title_bar, &title, |ui| self.toolbar(ui));
-            if self.compact && self.has_tool_options() {
-                ui.separator();
-                self.options_bar(ui);
-            }
         });
         self.toolbar_bottom = toolbar.response.rect.bottom();
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_area(ui));
@@ -1360,6 +1356,16 @@ impl PaintApp {
             if coffee_button(ui).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(SUPPORT_URL));
             }
+            if self.compact && self.has_tool_options() {
+                // Continues on the last row if size and opacity fit there
+                // (a phone held sideways), otherwise on a row of its own.
+                if ui.available_size_before_wrap().x >= 330.0 {
+                    ui.separator();
+                } else {
+                    ui.end_row();
+                }
+                self.options_bar(ui);
+            }
         });
     }
 
@@ -1532,76 +1538,75 @@ impl PaintApp {
         }
     }
 
-    /// The current tool's options as one compact row (wrapping if needed),
-    /// for small screens. The same controls as [`Self::brush_panel`].
+    /// The current tool's options as compact controls that flow along the
+    /// toolbar's rows, for small screens. The same controls as
+    /// [`Self::brush_panel`].
     fn options_bar(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().slider_width = 56.0;
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.horizontal_wrapped(|ui| {
-            if self.tool != Tool::Select {
-                let uses_size = self.tool != Tool::Fill;
-                let brush = match self.tool {
-                    Tool::Eraser => &mut self.eraser_brush,
-                    Tool::Text => &mut self.text_brush,
-                    _ => &mut self.paint_brush,
-                };
-                if uses_size {
-                    ui.label("Size");
-                    ui.add(
-                        egui::Slider::new(&mut brush.size, MIN_SIZE..=MAX_SIZE)
-                            .logarithmic(true)
-                            .max_decimals(0),
-                    );
-                }
-                ui.label("Opacity");
-                let mut pct = brush.opacity * 100.0;
+        if self.tool != Tool::Select {
+            let uses_size = self.tool != Tool::Fill;
+            let brush = match self.tool {
+                Tool::Eraser => &mut self.eraser_brush,
+                Tool::Text => &mut self.text_brush,
+                _ => &mut self.paint_brush,
+            };
+            if uses_size {
+                ui.label("Size");
                 ui.add(
-                    egui::Slider::new(&mut pct, 1.0..=100.0)
-                        .max_decimals(0)
-                        .suffix("%"),
+                    egui::Slider::new(&mut brush.size, MIN_SIZE..=MAX_SIZE)
+                        .logarithmic(true)
+                        .max_decimals(0),
                 );
-                brush.opacity = pct / 100.0;
-                if self.tool == Tool::Shape && self.shape_kind == ShapeKind::NGon {
-                    ui.label("Sides");
-                    ui.add(egui::Slider::new(&mut self.ngon_sides, 3..=20));
-                }
             }
-            match self.tool {
-                Tool::Fill => {
-                    ui.label("Tolerance");
-                    ui.add(egui::DragValue::new(&mut self.fill_tolerance).range(0..=255));
-                }
-                Tool::Shape if self.shape_kind.can_fill() => {
-                    ui.checkbox(&mut self.fill_shapes, "Filled");
-                }
-                Tool::Text => {
-                    egui::ComboBox::from_id_salt("font")
-                        .width(64.0)
-                        .selected_text(self.text_face.label())
-                        .show_ui(ui, |ui| {
-                            for f in FontFace::ALL {
-                                ui.selectable_value(&mut self.text_face, f, f.label());
-                            }
-                        });
-                }
-                // Hints are shown over the canvas instead: see `tool_hint`.
-                _ => {}
+            ui.label("Opacity");
+            let mut pct = brush.opacity * 100.0;
+            ui.add(
+                egui::Slider::new(&mut pct, 1.0..=100.0)
+                    .max_decimals(0)
+                    .suffix("%"),
+            );
+            brush.opacity = pct / 100.0;
+            if self.tool == Tool::Shape && self.shape_kind == ShapeKind::NGon {
+                ui.label("Sides");
+                ui.add(egui::Slider::new(&mut self.ngon_sides, 3..=20));
             }
-            if let Some(f) = &self.floating {
-                if f.keyable {
-                    ui.checkbox(
-                        &mut self.settings.paste_secondary_transparent,
-                        "Color 2 → clear",
-                    );
-                }
-                if ui.button("Place").clicked() {
-                    self.place_floating();
-                }
-                if ui.button("Cancel").clicked() {
-                    self.cancel_floating();
-                }
+        }
+        match self.tool {
+            Tool::Fill => {
+                ui.label("Tolerance");
+                ui.add(egui::DragValue::new(&mut self.fill_tolerance).range(0..=255));
             }
-        });
+            Tool::Shape if self.shape_kind.can_fill() => {
+                ui.checkbox(&mut self.fill_shapes, "Filled");
+            }
+            Tool::Text => {
+                egui::ComboBox::from_id_salt("font")
+                    .width(64.0)
+                    .selected_text(self.text_face.label())
+                    .show_ui(ui, |ui| {
+                        for f in FontFace::ALL {
+                            ui.selectable_value(&mut self.text_face, f, f.label());
+                        }
+                    });
+            }
+            // Hints are shown over the canvas instead: see `tool_hint`.
+            _ => {}
+        }
+        if let Some(f) = &self.floating {
+            if f.keyable {
+                ui.checkbox(
+                    &mut self.settings.paste_secondary_transparent,
+                    "Color 2 → clear",
+                );
+            }
+            if ui.button("Place").clicked() {
+                self.place_floating();
+            }
+            if ui.button("Cancel").clicked() {
+                self.cancel_floating();
+            }
+        }
     }
 
     fn brush_window(&mut self, ctx: &egui::Context) {
@@ -1775,7 +1780,7 @@ impl PaintApp {
         let id = egui::Id::unique("layers_window");
         // On a phone-sized screen the panel would cover the canvas: it starts
         // collapsed there.
-        let default_open = ctx.content_rect().width() >= 600.0;
+        let default_open = !is_small_screen(ctx);
         let openness = egui::collapsing_header::CollapsingState::load(ctx, id.with("collapsing"))
             .map_or(if default_open { 1.0 } else { 0.0 }, |state| {
                 state.openness(ctx)
@@ -3635,6 +3640,14 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool) -> egui::Response 
 /// A list of kinds (shapes, grid shapes) for a tool button. It opens while
 /// the pointer is over the button and stays open while the pointer is over
 /// the list. Returns the kind picked.
+/// Whether the window is phone-sized in either direction: too narrow for the
+/// roomy toolbar, or (a phone held sideways) too short for the side panel
+/// with its vertical sliders.
+fn is_small_screen(ctx: &egui::Context) -> bool {
+    let size = ctx.content_rect().size();
+    size.x < 600.0 || size.y < 600.0
+}
+
 /// Holds the time a tool's menu was last seen open.
 fn tool_menu_open_id() -> egui::Id {
     egui::Id::unique("tool_menu_open")
