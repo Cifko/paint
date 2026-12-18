@@ -13,6 +13,7 @@ use crate::canvas::{
 use crate::color_picker;
 use crate::file;
 use crate::floating::{Floating, Frame, Handle};
+use crate::help;
 use crate::history::{Action, History};
 use crate::icons::{self, Icon};
 use crate::platform::{self, Source};
@@ -257,6 +258,7 @@ pub struct PaintApp {
     dialog: Option<FileDialog>,
     /// The file name being asked for before a download (browser only).
     save_name: Option<String>,
+    help_open: bool,
     /// The device is known to have a touch screen.
     touch_screen: bool,
     /// The last input came from a finger, not a mouse.
@@ -386,6 +388,7 @@ impl PaintApp {
             after_save: None,
             dialog: None,
             save_name: None,
+            help_open: false,
             touch_screen: platform::has_touch_screen(),
             touch: platform::has_touch_screen(),
             view_gesture: false,
@@ -512,6 +515,7 @@ impl eframe::App for PaintApp {
         self.brush_window(&ctx);
         self.layers_window(&ctx);
         self.settings_window(&ctx);
+        self.help_window(&ctx);
         self.poll_dialog(&ctx);
         self.save_name_window(&ctx);
         self.transform_bar(&ctx);
@@ -1437,6 +1441,9 @@ impl PaintApp {
             if menu_item(ui, true, "Settings…", "") {
                 self.settings_open = true;
             }
+            if menu_item(ui, true, "Help & About…", "") {
+                self.help_open = true;
+            }
         });
     }
 
@@ -2006,6 +2013,29 @@ impl PaintApp {
         if !self.settings_open {
             self.settings.capturing = None;
         }
+    }
+
+    /// Help for the device in use, and what Paint is.
+    fn help_window(&mut self, ctx: &egui::Context) {
+        let device = help::Device {
+            touch: self.touch_screen || self.touch,
+            phone: self.touch_screen && self.compact,
+        };
+        // Fits a phone screen, in either orientation.
+        let screen = ctx.content_rect().size();
+        let width = (screen.x - 32.0).min(420.0);
+        egui::Window::new("Help & About")
+            .open(&mut self.help_open)
+            .collapsible(false)
+            .resizable(false)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                egui::ScrollArea::vertical()
+                    .max_height((screen.y - 120.0).max(120.0))
+                    .show(ui, |ui| help::ui(ui, device, &self.settings, SUPPORT_URL));
+            });
     }
 
     fn add_layer(&mut self) {

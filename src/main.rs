@@ -7,6 +7,7 @@ mod color_picker;
 mod desktop;
 mod file;
 mod floating;
+mod help;
 mod history;
 mod icons;
 mod platform;

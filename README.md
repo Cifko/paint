@@ -39,6 +39,8 @@
 - **Undo and redo** for everything, including layer changes.
 - **Compact window.** The toolbar, with its File / Edit / View menus, is also the
   title bar, like in VS Code.
+- **Built-in help.** **File → Help & About** explains the gestures or shortcuts for the
+  device you're on.
 - **Configurable.** Every shortcut can be rebound, and the starting size, opacity,
   font, colors and more can be changed in Settings.
 
@@ -218,6 +220,7 @@ cargo fmt
 | `src/shortcuts.rs` | Rebindable keyboard shortcuts |
 | `src/settings.rs` | Settings, saved between runs |
 | `src/platform.rs` | What differs between desktop and browser: files and the clipboard |
+| `src/help.rs` | The Help & About window, adapted to the device |
 | `src/titlebar.rs` | The toolbar as the title bar: moving, resizing, window buttons |
 | `src/desktop.rs` | The Linux desktop entry and icons |
 
