@@ -27,6 +27,8 @@
   one with color 2. The last palette swatch, **Clear**, makes Fill, Brush, shapes and
   Text erase instead.
 - **Layers** with previews: add, delete, reorder, hide, rename and set their opacity.
+  **File → Open as new layer** and **Edit → Paste to new layer** put an image on a layer
+  of its own.
 - **Transform** the selection or a pasted image right on the canvas: move, rotate,
   scale, skew, mirror and turn by 90°.
 - **Copy and paste** with the system clipboard, e.g. a partial screenshot from the

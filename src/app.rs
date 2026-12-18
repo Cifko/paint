@@ -81,6 +81,8 @@ enum PreviewKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DialogPurpose {
     Open,
+    /// Open an image onto a new layer of the current document.
+    OpenLayer,
     SaveAs,
 }
 
@@ -267,6 +269,12 @@ pub struct PaintApp {
     /// Where the grid tool was pressed, and whether that press placed the
     /// grid's first corner.
     grid_press: Option<(Pos2, bool)>,
+    /// The next paste goes onto a new layer (it may arrive later: a browser
+    /// reads the clipboard asynchronously).
+    paste_new_layer: bool,
+    /// The next floating image appears in the middle of the view, not
+    /// under the pointer (which is on the menu that asked for it).
+    float_at_center: bool,
     /// The screen is phone-sized: tool options go into the top bar.
     compact: bool,
     /// Mouse buttons (or the finger) currently pressed; see `raw_input_hook`.
@@ -383,6 +391,8 @@ impl PaintApp {
             view_gesture: false,
             snap_lock: false,
             grid_press: None,
+            paste_new_layer: false,
+            float_at_center: false,
             compact: false,
             buttons_down: Vec::new(),
             last_touch: f64::NEG_INFINITY,
@@ -564,6 +574,9 @@ impl PaintApp {
         let pastes = platform::take_pastes();
         // While a shortcut is being chosen in the settings, keys go there.
         if self.settings.capturing.is_some() || ctx.egui_wants_keyboard_input() {
+            if !pastes.is_empty() {
+                self.paste_new_layer = false;
+            }
             return;
         }
         let events = ctx.input(|i| i.events.clone());
@@ -692,11 +705,18 @@ impl PaintApp {
                 _ => {}
             }
         }
+        let answered = !pastes.is_empty();
         for paste in pastes {
             match paste {
                 platform::Paste::Image(image) => self.paste(image),
                 platform::Paste::Internal => self.paste_from_clipboard(),
             }
+        }
+        if answered {
+            // Also when there was nothing to paste: a request for a new
+            // layer mustn't linger and catch a later paste.
+            self.paste_new_layer = false;
+            self.float_at_center = false;
         }
     }
 
@@ -926,6 +946,25 @@ impl PaintApp {
         self.file_path = file::Format::from_path(&path).map(|_| path);
     }
 
+    /// Adds an image file to the current document, on a layer of its own
+    /// named after the file. It floats until placed, so it can be positioned.
+    fn open_as_layer(&mut self, source: Source) {
+        let name = source
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        match source.load() {
+            Ok(image) => {
+                self.float_at_center = true;
+                self.float_image(image, false, true, name);
+            }
+            Err(e) => {
+                let name = name.unwrap_or_else(|| "the file".to_owned());
+                self.notify(format!("Couldn't open {name}: {e}"));
+            }
+        }
+    }
+
     fn open_dialog(&mut self) {
         self.show_dialog(DialogPurpose::Open, platform::pick_image);
     }
@@ -963,6 +1002,7 @@ impl PaintApp {
         self.dialog = None;
         match (purpose, answer) {
             (DialogPurpose::Open, Some(source)) => self.request(PendingAction::Open(source)),
+            (DialogPurpose::OpenLayer, Some(source)) => self.open_as_layer(source),
             (DialogPurpose::SaveAs, Some(source)) => {
                 self.save_to(file::with_image_extension(source.path))
             }
@@ -1384,6 +1424,9 @@ impl PaintApp {
             if menu_item(ui, true, "Open…", &open) {
                 self.open_dialog();
             }
+            if menu_item(ui, true, "Open as new layer…", "") {
+                self.show_dialog(DialogPurpose::OpenLayer, platform::pick_image);
+            }
             if menu_item(ui, true, "Save", &save) {
                 self.save(false);
             }
@@ -1485,11 +1528,26 @@ impl PaintApp {
                 self.copy(ui.ctx(), true);
             }
             if menu_item(ui, true, "Paste", &Shortcut::command(egui::Key::V).label()) {
+                self.float_at_center = true;
                 if platform::WEB {
                     // Answers later, through `platform::take_pastes`.
                     platform::read_clipboard();
                 } else {
                     self.paste_from_clipboard();
+                    // Nothing to paste: don't leave it pending for later.
+                    self.float_at_center = false;
+                }
+            }
+            if menu_item(ui, true, "Paste to new layer", "") {
+                self.paste_new_layer = true;
+                self.float_at_center = true;
+                if platform::WEB {
+                    platform::read_clipboard();
+                } else {
+                    self.paste_from_clipboard();
+                    // Nothing to paste: don't leave it pending for later.
+                    self.paste_new_layer = false;
+                    self.float_at_center = false;
                 }
             }
             if menu_item(ui, can_copy, "Delete", "Del") && !self.discard_floating() {
@@ -2006,18 +2064,42 @@ impl PaintApp {
         }
     }
 
-    /// Shows `image` as a floating piece centered under the pointer (or the view).
+    /// Pastes onto the active layer, or onto a new one if that was asked for
+    /// (see `paste_new_layer`).
     fn paste(&mut self, image: Image) {
+        let new_layer = std::mem::take(&mut self.paste_new_layer);
+        self.float_image(image, true, new_layer, None);
+    }
+
+    /// Shows `image` as a floating piece centered under the pointer (or the
+    /// view). `pasted` images can have color 2 keyed out. With `new_layer`
+    /// the piece goes onto a new layer (called `name`, if given) above the
+    /// active one.
+    fn float_image(&mut self, image: Image, pasted: bool, new_layer: bool, name: Option<String>) {
         if image.width == 0 || image.height == 0 {
             return;
         }
         self.place_floating();
+        if new_layer {
+            self.add_layer();
+            if let Some(name) = name {
+                self.layers[self.active].name = name;
+            }
+        }
         let rect = self.canvas_rect;
-        let center = self.to_canvas(rect, self.canvas_hover.unwrap_or(rect.center()));
+        // Started from a menu, the pointer is on that menu: use the middle
+        // of the view instead.
+        let hover = self
+            .canvas_hover
+            .filter(|_| !std::mem::take(&mut self.float_at_center));
+        let center = self.to_canvas(rect, hover.unwrap_or(self.free_view(rect).center()));
         let x = (center[0] - image.width as f32 / 2.0).round() as i32;
         let y = (center[1] - image.height as f32 / 2.0).round() as i32;
-        let key = self.paste_transparent_color();
-        self.floating = Some(Floating::pasted(image, x, y, key));
+        self.floating = Some(if pasted {
+            Floating::pasted(image, x, y, self.paste_transparent_color())
+        } else {
+            Floating::opened(image, x, y)
+        });
         self.selection = None;
     }
 

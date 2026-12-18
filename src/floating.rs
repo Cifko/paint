@@ -82,6 +82,11 @@ impl Floating {
         f
     }
 
+    /// An image from a file: shown as it is, without keying out a color.
+    pub fn opened(image: Image, x: i32, y: i32) -> Self {
+        Self::new(image, x, y)
+    }
+
     pub fn lifted(image: Image, x: i32, y: i32, layer: LayerId, undo: TileUndo) -> Self {
         let mut f = Self::new(image, x, y);
         f.lifted = Some((layer, undo));
