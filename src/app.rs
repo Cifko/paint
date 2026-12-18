@@ -1465,6 +1465,17 @@ impl PaintApp {
             if menu_item(
                 ui,
                 can_copy,
+                "Cut",
+                &Shortcut::command(egui::Key::X).label(),
+            ) {
+                self.copy(ui.ctx(), false);
+                if !self.discard_floating() {
+                    self.delete_selection();
+                }
+            }
+            if menu_item(
+                ui,
+                can_copy,
                 "Copy",
                 &Shortcut::command(egui::Key::C).label(),
             ) {
@@ -1480,6 +1491,9 @@ impl PaintApp {
                 } else {
                     self.paste_from_clipboard();
                 }
+            }
+            if menu_item(ui, can_copy, "Delete", "Del") && !self.discard_floating() {
+                self.delete_selection();
             }
             ui.separator();
             if menu_item(ui, true, "Select all", &select_all) {
