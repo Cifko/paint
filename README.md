@@ -33,6 +33,8 @@
   scale, skew, mirror and turn by 90°.
 - **Copy and paste** with the system clipboard, e.g. a partial screenshot from the
   Snipping Tool. Color 2 (white by default) can be made transparent when pasting.
+  What you copy or cut in Paint is pasted back in the same place (handy for moving it
+  to another layer); images from elsewhere appear under the pointer.
 - **Smart fill.** Filling around a shape changes the background color all the way to
   infinity, while enclosed areas keep their look.
 - **Open and save** PNG, JPEG and BMP, or drag a file onto the window.

@@ -293,6 +293,8 @@ pub struct PaintApp {
     panel_rects: [Option<Rect>; 2],
     /// Last copied image, used if the system clipboard can't be read.
     clipboard: Option<Image>,
+    /// Top-left corner on the canvas of what `clipboard` was copied from.
+    clipboard_origin: Option<[i32; 2]>,
 
     /// Canvas coordinate shown at the top-left corner of the canvas area.
     offset: Vec2,
@@ -404,6 +406,7 @@ impl PaintApp {
             center_on: None,
             panel_rects: [None; 2],
             clipboard: None,
+            clipboard_origin: None,
             offset: Vec2::ZERO,
             zoom: 1.0,
             pixels_per_point: cc.egui_ctx.pixels_per_point(),
@@ -960,7 +963,7 @@ impl PaintApp {
         match source.load() {
             Ok(image) => {
                 self.float_at_center = true;
-                self.float_image(image, false, true, name);
+                self.float_image(image, false, true, name, None);
             }
             Err(e) => {
                 let name = name.unwrap_or_else(|| "the file".to_owned());
@@ -2065,12 +2068,19 @@ impl PaintApp {
     /// `merged`, copies what's visible across all layers instead of just the
     /// active one.
     fn copy(&mut self, ctx: &egui::Context, merged: bool) {
-        let image = match (&self.floating, self.active_selection()) {
-            (Some(f), _) => f.image.clone(),
-            (None, Some(sel)) if merged => canvas::copy_region_merged(&self.layers, sel),
-            (None, Some(sel)) => canvas::copy_region(&self.layers[self.active], sel),
+        let (image, origin) = match (&self.floating, self.active_selection()) {
+            (Some(f), _) => (f.image.clone(), [f.x(), f.y()]),
+            (None, Some(sel)) if merged => (
+                canvas::copy_region_merged(&self.layers, sel),
+                [sel.x0, sel.y0],
+            ),
+            (None, Some(sel)) => (
+                canvas::copy_region(&self.layers[self.active], sel),
+                [sel.x0, sel.y0],
+            ),
             (None, None) => return,
         };
+        self.clipboard_origin = Some(origin);
         ctx.copy_image(ColorImage::from_rgba_unmultiplied(
             [image.width, image.height],
             image.pixels.as_flattened(),
@@ -2098,14 +2108,28 @@ impl PaintApp {
     /// (see `paste_new_layer`).
     fn paste(&mut self, image: Image) {
         let new_layer = std::mem::take(&mut self.paste_new_layer);
-        self.float_image(image, true, new_layer, None);
+        // What was copied or cut here goes back where it came from; an image
+        // from elsewhere (e.g. a screenshot) has no such place.
+        let ours = self
+            .clipboard
+            .as_ref()
+            .is_some_and(|copied| same_image(copied, &image));
+        let at = self.clipboard_origin.filter(|_| ours);
+        self.float_image(image, true, new_layer, None, at);
     }
 
     /// Shows `image` as a floating piece centered under the pointer (or the
     /// view). `pasted` images can have color 2 keyed out. With `new_layer`
     /// the piece goes onto a new layer (called `name`, if given) above the
     /// active one.
-    fn float_image(&mut self, image: Image, pasted: bool, new_layer: bool, name: Option<String>) {
+    fn float_image(
+        &mut self,
+        image: Image,
+        pasted: bool,
+        new_layer: bool,
+        name: Option<String>,
+        at: Option<[i32; 2]>,
+    ) {
         if image.width == 0 || image.height == 0 {
             return;
         }
@@ -2123,8 +2147,20 @@ impl PaintApp {
             .canvas_hover
             .filter(|_| !std::mem::take(&mut self.float_at_center));
         let center = self.to_canvas(rect, hover.unwrap_or(self.free_view(rect).center()));
-        let x = (center[0] - image.width as f32 / 2.0).round() as i32;
-        let y = (center[1] - image.height as f32 / 2.0).round() as i32;
+        let centered = [
+            (center[0] - image.width as f32 / 2.0).round() as i32,
+            (center[1] - image.height as f32 / 2.0).round() as i32,
+        ];
+        // The original position, unless that's scrolled out of view: a paste
+        // nobody can see would look like nothing happened.
+        let view = self.visible_canvas_rect(rect);
+        let in_view = |[x, y]: [i32; 2]| {
+            x < view.x1
+                && y < view.y1
+                && x + image.width as i32 > view.x0
+                && y + image.height as i32 > view.y0
+        };
+        let [x, y] = at.filter(|&p| in_view(p)).unwrap_or(centered);
         self.floating = Some(if pasted {
             Floating::pasted(image, x, y, self.paste_transparent_color())
         } else {
@@ -3772,6 +3808,18 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool) -> egui::Response 
 fn is_small_screen(ctx: &egui::Context) -> bool {
     let size = ctx.content_rect().size();
     size.x < 600.0 || size.y < 600.0
+}
+
+/// Whether `b`, as read back from the system clipboard, is the image `a`
+/// that was put there. Fully transparent pixels may come back with another
+/// color, and some clipboards round colors by one step.
+fn same_image(a: &Image, b: &Image) -> bool {
+    a.width == b.width
+        && a.height == b.height
+        && a.pixels
+            .iter()
+            .zip(&b.pixels)
+            .all(|(p, q)| (p[3] == 0 && q[3] == 0) || (0..4).all(|i| p[i].abs_diff(q[i]) <= 1))
 }
 
 /// Holds the time a tool's menu was last seen open.
