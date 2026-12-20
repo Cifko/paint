@@ -554,7 +554,31 @@ impl PaintApp {
         if self.text_edit.take().is_some() {
             return;
         }
-        // Undoing while a paste or lifted selection floats drops it.
+        // An n-gon waiting for its second corner, or a grid being sized,
+        // goes back one step.
+        if self.ngon_start.take().is_some() {
+            return;
+        }
+        match self.grid {
+            Some(GridState::Grid { origin, .. }) => {
+                self.grid = Some(GridState::Cell { origin });
+                return;
+            }
+            Some(GridState::Cell { .. }) => {
+                self.grid = None;
+                return;
+            }
+            None => {}
+        }
+        // While a paste or lifted selection floats, undo takes back what was
+        // done to it (move, rotate, scale, …) one step at a time, and only
+        // then the paste or lift itself.
+        if let Some(f) = &mut self.floating
+            && f.undo()
+        {
+            self.gesture = None;
+            return;
+        }
         if self.cancel_floating() {
             return;
         }
@@ -564,12 +588,31 @@ impl PaintApp {
     }
 
     fn redo(&mut self) {
-        if self.floating.is_some() {
+        if let Some(f) = &mut self.floating {
+            f.redo();
             return;
         }
         self.finish_gesture();
         self.history.redo(&mut self.layers);
         self.clamp_active();
+    }
+
+    /// Whether Undo has something to take back, including steps of
+    /// something still in progress.
+    fn can_undo(&self) -> bool {
+        self.history.can_undo()
+            || self.floating.is_some()
+            || self.polyline.is_some()
+            || self.text_edit.is_some()
+            || self.grid.is_some()
+            || self.ngon_start.is_some()
+    }
+
+    fn can_redo(&self) -> bool {
+        match &self.floating {
+            Some(f) => f.can_redo(),
+            None => self.history.can_redo(),
+        }
     }
 
     fn clamp_active(&mut self) {
@@ -1265,14 +1308,14 @@ impl PaintApp {
             ui.separator();
 
             if ui
-                .add_enabled(self.history.can_undo(), egui::Button::new("Undo"))
+                .add_enabled(self.can_undo(), egui::Button::new("Undo"))
                 .on_hover_text(self.settings.with_shortcut("Undo", Command::Undo))
                 .clicked()
             {
                 self.undo();
             }
             if ui
-                .add_enabled(self.history.can_redo(), egui::Button::new("Redo"))
+                .add_enabled(self.can_redo(), egui::Button::new("Redo"))
                 .on_hover_text(self.settings.with_shortcut("Redo", Command::Redo))
                 .clicked()
             {
@@ -1506,7 +1549,7 @@ impl PaintApp {
             Command::CopyMerged,
         ]
         .map(shortcut);
-        let (can_undo, can_redo) = (self.history.can_undo(), self.history.can_redo());
+        let (can_undo, can_redo) = (self.can_undo(), self.can_redo());
         ui.menu_button("Edit", |ui| {
             if menu_item(ui, can_undo, "Undo", &undo) {
                 self.undo();
@@ -2313,10 +2356,12 @@ impl PaintApp {
             return;
         }
         if let Some(f) = &mut self.floating {
+            f.begin_change();
             let fixed = f.frame().pivot_point();
             f.set_matrix(canvas::mat_mul(m, f.matrix));
             let v = canvas::mat_apply(f.matrix, f.pivot);
             f.center = [fixed[0] - v[0], fixed[1] - v[1]];
+            f.end_change();
         }
     }
 
@@ -2876,7 +2921,9 @@ impl PaintApp {
         let p = self.to_canvas(rect, pos);
         if let Some(handle) = self.handle_at(rect, pos) {
             if self.floating.is_some() || self.lift_selection() {
-                let frame = self.floating.as_ref().expect("lifted above").frame();
+                let f = self.floating.as_mut().expect("lifted above");
+                f.begin_change();
+                let frame = f.frame();
                 self.gesture = Some(Gesture::Transform {
                     handle,
                     start: p,
@@ -2885,8 +2932,9 @@ impl PaintApp {
             }
             return;
         }
-        if let Some(f) = &self.floating {
+        if let Some(f) = &mut self.floating {
             if f.frame().contains(p) {
+                f.begin_change();
                 let grab = [p[0] - f.center[0], p[1] - f.center[1]];
                 self.gesture = Some(Gesture::MoveFloating { grab });
             } else {
@@ -2902,7 +2950,8 @@ impl PaintApp {
         {
             // Dragging the selection moves its pixels.
             self.lift_selection();
-            if let Some(f) = &self.floating {
+            if let Some(f) = &mut self.floating {
+                f.begin_change();
                 let grab = [p[0] - f.center[0], p[1] - f.center[1]];
                 self.gesture = Some(Gesture::MoveFloating { grab });
             }
@@ -3045,6 +3094,9 @@ impl PaintApp {
     /// Drops the gesture in progress; a brush stroke is removed again.
     fn abort_gesture(&mut self) {
         self.grid_press = None;
+        if let Some(f) = &mut self.floating {
+            f.end_change();
+        }
         if let Some(Gesture::Stroke { op, .. }) = self.gesture.take() {
             let layer_id = op.layer_id;
             if let (Some(tiles), Some(layer)) = (
@@ -3116,13 +3168,13 @@ impl PaintApp {
                     self.selection = None;
                 }
             }
-            Some(
-                Gesture::MoveFloating { .. }
-                | Gesture::Transform { .. }
-                | Gesture::Resize { .. }
-                | Gesture::Pan { .. },
-            )
-            | None => {}
+            Some(Gesture::MoveFloating { .. } | Gesture::Transform { .. }) => {
+                // The drag becomes one undo step of the floating piece.
+                if let Some(f) = &mut self.floating {
+                    f.end_change();
+                }
+            }
+            Some(Gesture::Resize { .. } | Gesture::Pan { .. }) | None => {}
         }
     }
 

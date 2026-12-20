@@ -174,6 +174,10 @@ images float above the active layer until they're placed. Around either one:
 - the edge diamonds skew it;
 - the bar below mirrors it or turns it by 90°.
 
+While a piece is still floating, **Undo** and **Redo** step through what you did to it
+(move, rotate, scale, skew, mirror); once nothing is left, Undo takes back the paste or
+lift itself. The same goes for a grid or n-gon in progress: Undo goes back one step.
+
 **Fill.** Filling an enclosed area paints it. Filling the open area around shapes
 changes the layer's background everywhere, out to infinity, while enclosed areas stay
 as they are: draw a circle, fill outside it with red, and the inside stays white.

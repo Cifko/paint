@@ -53,6 +53,21 @@ pub struct Floating {
     /// For a lifted selection: its layer and the pixels from before lifting,
     /// so cancelling can put them back and placing can be undone in one step.
     pub lifted: Option<(LayerId, TileUndo)>,
+    /// Where the piece was before each change made to it since it started
+    /// floating, for undoing them one by one; and the changes undone, for
+    /// redoing them.
+    undo: Vec<Pose>,
+    redo: Vec<Pose>,
+    /// Where the piece was when the change in progress began.
+    changing: Option<Pose>,
+}
+
+/// How a floating piece is transformed and where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pose {
+    matrix: Matrix,
+    center: [f32; 2],
+    pivot: [f32; 2],
 }
 
 impl Floating {
@@ -72,6 +87,9 @@ impl Floating {
             pivot: [0.0, 0.0],
             chunks: Vec::new(),
             lifted: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            changing: None,
         }
     }
 
@@ -103,6 +121,60 @@ impl Floating {
             None => self.source.clone(),
         };
         self.rebuild();
+    }
+
+    fn pose(&self) -> Pose {
+        Pose {
+            matrix: self.matrix,
+            center: self.center,
+            pivot: self.pivot,
+        }
+    }
+
+    fn set_pose(&mut self, pose: Pose) {
+        self.set_matrix(pose.matrix);
+        self.center = pose.center;
+        self.pivot = pose.pivot;
+    }
+
+    /// Call before moving or transforming the piece (e.g. when a drag starts)…
+    pub fn begin_change(&mut self) {
+        self.changing = Some(self.pose());
+    }
+
+    /// …and when that's done: the change becomes one undo step.
+    pub fn end_change(&mut self) {
+        if let Some(before) = self.changing.take()
+            && before != self.pose()
+        {
+            self.undo.push(before);
+            self.redo.clear();
+        }
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Takes back the last change made to the piece. Returns whether there
+    /// was one.
+    pub fn undo(&mut self) -> bool {
+        self.end_change();
+        let Some(before) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(self.pose());
+        self.set_pose(before);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(after) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(self.pose());
+        self.set_pose(after);
+        true
     }
 
     pub fn set_matrix(&mut self, m: Matrix) {
@@ -516,6 +588,46 @@ mod tests {
         // outside the box.
         let free = frame().drag(Handle::Pivot, [50.0, 25.0], [130.0, -10.0], None);
         assert_eq!(free.pivot_point(), [130.0, -10.0]);
+    }
+
+    #[test]
+    fn changes_to_a_floating_piece_undo_one_by_one() {
+        let image = Image {
+            width: 4,
+            height: 2,
+            pixels: vec![[255, 0, 0, 255]; 8],
+        };
+        let mut f = Floating::pasted(image, 10, 20, None);
+        let start = (f.matrix, f.center);
+        assert!(!f.undo(), "nothing done to it yet");
+
+        // Move it, then turn it a quarter.
+        f.begin_change();
+        f.center = [50.0, 60.0];
+        f.end_change();
+        f.begin_change();
+        f.set_matrix(canvas::rotation(std::f32::consts::FRAC_PI_2));
+        f.end_change();
+        // A drag that ends where it began is not a step.
+        f.begin_change();
+        f.end_change();
+        assert_eq!((f.image.width, f.image.height), (2, 4));
+
+        assert!(f.undo());
+        assert_eq!((f.matrix, f.center), (IDENTITY, [50.0, 60.0]));
+        assert_eq!((f.image.width, f.image.height), (4, 2), "the pixels follow");
+        assert!(f.can_redo());
+        assert!(f.redo());
+        assert_eq!(f.image.width, 2);
+        assert!(f.undo() && f.undo());
+        assert_eq!((f.matrix, f.center), start);
+        assert!(!f.undo(), "back at the start");
+
+        // A new change drops what could be redone.
+        f.begin_change();
+        f.center = [0.0, 0.0];
+        f.end_change();
+        assert!(!f.can_redo());
     }
 
     #[test]
