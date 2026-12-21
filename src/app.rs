@@ -271,6 +271,9 @@ pub struct PaintApp {
     /// Where the grid tool was pressed, and whether that press placed the
     /// grid's first corner.
     grid_press: Option<(Pos2, bool)>,
+    /// A finger's press being held back (since when, and the pointer events
+    /// from it on); see `hold_first_touch`.
+    held_touch: Option<(f64, Vec<egui::Event>)>,
     /// The next paste goes onto a new layer (it may arrive later: a browser
     /// reads the clipboard asynchronously).
     paste_new_layer: bool,
@@ -396,6 +399,7 @@ impl PaintApp {
             view_gesture: false,
             snap_lock: false,
             grid_press: None,
+            held_touch: None,
             paste_new_layer: false,
             float_at_center: false,
             compact: false,
@@ -2671,8 +2675,10 @@ impl PaintApp {
     fn handle_view_input(&mut self, ui: &egui::Ui, rect: Rect, response: &egui::Response) {
         let (fingers, any_touch) = ui.input(|i| (i.multi_touch(), i.any_touches()));
         if let Some(fingers) = fingers {
-            // Two fingers pan and zoom. Whatever the first finger started
-            // (e.g. a brush stroke) is taken back.
+            // Two fingers pan and zoom. The first finger's press, if still
+            // held back, is forgotten; whatever it already started (e.g. a
+            // brush stroke) is taken back.
+            self.held_touch = None;
             if !self.view_gesture && rect.contains(fingers.start_pos) {
                 self.view_gesture = true;
                 self.abort_gesture();
@@ -2720,6 +2726,65 @@ impl PaintApp {
         self.offset += Vec2::new(before[0] - after[0], before[1] - after[1]);
     }
 
+    /// With a finger, a press isn't acted on at once: a second finger may be
+    /// about to land for a two-finger pan or zoom, and the first one mustn't
+    /// fill, add a point or start a shape meanwhile. The press (and what
+    /// follows it) is held back until the finger moves, lifts, or a moment
+    /// has passed; `handle_view_input` drops it if a second finger arrives.
+    ///
+    /// Returns the events to act on now, or `None` while holding.
+    fn hold_first_touch(
+        &mut self,
+        ctx: &egui::Context,
+        mut events: Vec<egui::Event>,
+    ) -> Option<Vec<egui::Event>> {
+        /// How long a still finger waits for a second one, in seconds.
+        const WAIT: f64 = 0.12;
+        /// How far (in points) a finger moves before it's clearly drawing.
+        const MOVED: f32 = 8.0;
+
+        let now = ctx.input(|i| i.time);
+        let since = match self.held_touch.take() {
+            Some((since, mut held)) => {
+                held.append(&mut events);
+                events = held;
+                since
+            }
+            None => now,
+        };
+        let is_pointer = |e: &egui::Event| {
+            matches!(
+                e,
+                egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }
+            )
+        };
+        events.retain(is_pointer);
+        if !self.touch || self.gesture.is_some() {
+            return Some(events);
+        }
+        let press = events.iter().find_map(|e| match e {
+            egui::Event::PointerButton {
+                pos, pressed: true, ..
+            } => Some(*pos),
+            _ => None,
+        });
+        let Some(press) = press else {
+            return Some(events);
+        };
+        let decided = events.iter().any(|e| match e {
+            egui::Event::PointerButton { pressed: false, .. } => true,
+            egui::Event::PointerMoved(pos) => pos.distance(press) > MOVED,
+            _ => false,
+        });
+        let waited = now - since;
+        if decided || waited >= WAIT {
+            return Some(events);
+        }
+        self.held_touch = Some((since, events));
+        ctx.request_repaint_after(Duration::from_secs_f64(WAIT - waited));
+        None
+    }
+
     fn handle_tool_input(&mut self, ui: &egui::Ui, rect: Rect) {
         // Walk the raw events rather than the end-of-frame pointer state so
         // every motion sample lands in the stroke and quick press/release
@@ -2728,9 +2793,13 @@ impl PaintApp {
             ui.input(|i| (i.events.clone(), i.key_down(Key::Space), i.modifiers));
         self.modifiers = modifiers;
         if self.view_gesture {
+            self.held_touch = None;
             return;
         }
         let ctx = ui.ctx();
+        let Some(events) = self.hold_first_touch(ctx, events) else {
+            return;
+        };
         for event in events {
             match event {
                 egui::Event::PointerMoved(pos) => self.pointer_moved(rect, pos),
