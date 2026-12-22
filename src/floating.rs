@@ -139,7 +139,19 @@ impl Floating {
 
     /// Call before moving or transforming the piece (e.g. when a drag starts)…
     pub fn begin_change(&mut self) {
+        // Closes a change still open (a run of nudges) as its own step.
+        self.end_change();
         self.changing = Some(self.pose());
+    }
+
+    /// Moves the piece by whole pixels. A run of nudges is one undo step,
+    /// closed by the next other change.
+    pub fn nudge(&mut self, dx: i32, dy: i32) {
+        if self.changing.is_none() {
+            self.changing = Some(self.pose());
+        }
+        self.center[0] += dx as f32;
+        self.center[1] += dy as f32;
     }
 
     /// …and when that's done: the change becomes one undo step.
@@ -628,6 +640,30 @@ mod tests {
         f.center = [0.0, 0.0];
         f.end_change();
         assert!(!f.can_redo());
+    }
+
+    #[test]
+    fn a_run_of_nudges_is_one_undo_step() {
+        let image = Image {
+            width: 4,
+            height: 2,
+            pixels: vec![[255, 0, 0, 255]; 8],
+        };
+        let mut f = Floating::pasted(image, 10, 20, None);
+        let (x, y) = (f.x(), f.y());
+        f.nudge(1, 0);
+        f.nudge(1, 0);
+        f.nudge(0, -10);
+        assert_eq!((f.x(), f.y()), (x + 2, y - 10));
+        // A drag after the nudges is a step of its own.
+        f.begin_change();
+        f.center[0] += 100.0;
+        f.end_change();
+        assert!(f.undo());
+        assert_eq!((f.x(), f.y()), (x + 2, y - 10));
+        assert!(f.undo());
+        assert_eq!((f.x(), f.y()), (x, y));
+        assert!(!f.undo());
     }
 
     #[test]

@@ -130,6 +130,7 @@ shortcuts**: click it and press the new keys. On macOS, `Ctrl` is `Cmd` and `Alt
 | Copy (active layer) / copy all visible layers | `Ctrl+C` / `Ctrl+Shift+C` |
 | Cut / delete the selection | `Ctrl+X` / `Delete` |
 | Paste an image from the clipboard | `Ctrl+V` |
+| Move a selection or pasted piece by 1 px / 10 px | Arrow keys / `Shift` + arrow keys |
 | Place / cancel a pasted or moved piece | `Enter` or click outside it / `Esc` |
 | Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y` |
 | New / open / save / save as | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
@@ -172,7 +173,9 @@ images float above the active layer until they're placed. Around either one:
 - the corner squares scale it (`Shift` keeps the proportions). To keep one corner in
   place, put the pivot on it;
 - the edge diamonds skew it;
-- the bar below mirrors it or turns it by 90°.
+- the bar below mirrors it or turns it by 90°;
+- the arrow keys move it one pixel at a time, ten with `Shift` (on a touch screen the
+  bar has arrow buttons for this).
 
 While a piece is still floating, **Undo** and **Redo** step through what you did to it
 (move, rotate, scale, skew, mirror); once nothing is left, Undo takes back the paste or

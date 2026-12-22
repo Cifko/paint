@@ -137,14 +137,20 @@ fn touch_help(ui: &mut egui::Ui) {
             "tap an area. Around shapes it changes the whole background.",
         );
     });
-    selection_help(ui, "Tap inside it", "Tap outside it, or Place,");
+    selection_help(
+        ui,
+        "Tap inside it",
+        "Tap outside it, or Place,",
+        ("Arrow buttons below it:", "move it one pixel at a time."),
+    );
 }
 
 /// Selecting and transforming, worded for a finger or for a mouse.
-fn selection_help(ui: &mut egui::Ui, lift: &str, place: &str) {
+fn selection_help(ui: &mut egui::Ui, lift: &str, place: &str, nudge: (&str, &str)) {
     section(ui, "Selecting and moving", false, |ui| {
         line(ui, "Select tool:", "drag a rectangle around what you want.");
         line(ui, lift, "to pick the selection up; drag it to move it.");
+        line(ui, nudge.0, nudge.1);
         line(ui, "Round handle:", "rotate.");
         line(ui, "Corner squares:", "scale.");
         line(ui, "Edge diamonds:", "skew.");
@@ -235,7 +241,15 @@ fn mouse_help(ui: &mut egui::Ui, settings: &Settings) {
             "click an area. Around shapes it changes the whole background.",
         );
     });
-    selection_help(ui, "Drag inside it", "Enter, or a click outside it,");
+    selection_help(
+        ui,
+        "Drag inside it",
+        "Enter, or a click outside it,",
+        (
+            "Arrow keys:",
+            "move it one pixel at a time, ten with Shift.",
+        ),
+    );
 }
 
 fn keyboard_help(ui: &mut egui::Ui, settings: &Settings) {
@@ -272,6 +286,10 @@ fn keyboard_help(ui: &mut egui::Ui, settings: &Settings) {
                     ),
                     ("Delete the selection", "Delete".to_owned()),
                     ("Place / cancel a moved piece", "Enter / Esc".to_owned()),
+                    (
+                        "Move a piece by 1 px / 10 px",
+                        "Arrows / Shift+Arrows".to_owned(),
+                    ),
                 ] {
                     ui.label(name);
                     ui.label(keys);

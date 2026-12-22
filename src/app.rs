@@ -716,6 +716,34 @@ impl PaintApp {
         if reset_view {
             self.reset_view();
         }
+        // Arrow keys move the floating piece (or pick up the selection and
+        // move it) a pixel at a time, ten with Shift. Key repeat counts.
+        let nudges: Vec<[i32; 2]> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => {
+                        let step = if modifiers.shift { 10 } else { 1 };
+                        match key {
+                            Key::ArrowLeft => Some([-step, 0]),
+                            Key::ArrowRight => Some([step, 0]),
+                            Key::ArrowUp => Some([0, -step]),
+                            Key::ArrowDown => Some([0, step]),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+        for [dx, dy] in nudges {
+            self.nudge(dx, dy);
+        }
         let (enter, escape, delete) = ctx.input(|i| {
             (
                 i.key_pressed(Key::Enter),
@@ -2369,6 +2397,17 @@ impl PaintApp {
         }
     }
 
+    /// Moves the floating piece by whole pixels, picking up the selection
+    /// first if nothing floats yet.
+    fn nudge(&mut self, dx: i32, dy: i32) {
+        if self.floating.is_none() && !self.lift_selection() {
+            return;
+        }
+        if let Some(f) = &mut self.floating {
+            f.nudge(dx, dy);
+        }
+    }
+
     /// Mirror and quarter-turn buttons under the floating piece or selection.
     fn transform_bar(&mut self, ctx: &egui::Context) {
         let Some(frame) = self.transform_frame() else {
@@ -2408,6 +2447,9 @@ impl PaintApp {
             ),
         ];
         let mut picked = None;
+        let mut nudged = None;
+        // A touch screen has no arrow keys to move the piece pixel by pixel.
+        let arrows = self.touch_screen || self.touch;
         egui::Area::new(egui::Id::unique("transform_bar"))
             .order(egui::Order::Foreground)
             .pivot(Align2::CENTER_TOP)
@@ -2420,11 +2462,25 @@ impl PaintApp {
                                 picked = Some(m);
                             }
                         }
+                        if arrows {
+                            ui.separator();
+                            for step in [[-1, 0], [0, -1], [0, 1], [1, 0]] {
+                                if arrow_button(ui, step)
+                                    .on_hover_text("Move by one pixel")
+                                    .clicked()
+                                {
+                                    nudged = Some(step);
+                                }
+                            }
+                        }
                     });
                 });
             });
         if let Some(m) = picked {
             self.transform_by(m);
+        }
+        if let Some([dx, dy]) = nudged {
+            self.nudge(dx, dy);
         }
     }
 
@@ -3897,6 +3953,27 @@ fn coffee_button(ui: &mut egui::Ui) -> egui::Response {
     ui.painter().image(texture.id(), logo, uv, Color32::WHITE);
     resp.on_hover_text("Buy me a coffee")
         .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A toolbar-sized button showing an arrow that points along `direction`.
+fn arrow_button(ui: &mut egui::Ui, direction: [i32; 2]) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let visuals = ui.visuals();
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+    }
+    let stroke = Stroke::new(1.5, visuals.text_color());
+    let along = Vec2::new(direction[0] as f32, direction[1] as f32);
+    let across = Vec2::new(along.y, along.x);
+    let tip = rect.center() + along * 7.0;
+    ui.painter()
+        .line_segment([rect.center() - along * 7.0, tip], stroke);
+    for side in [-1.0, 1.0] {
+        ui.painter()
+            .line_segment([tip, tip - along * 5.0 + across * side * 5.0], stroke);
+    }
+    resp
 }
 
 fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool) -> egui::Response {
