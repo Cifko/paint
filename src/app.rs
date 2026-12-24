@@ -150,6 +150,15 @@ enum GridState {
     Grid { origin: [i32; 2], cell: [i32; 2] },
 }
 
+/// A small keyboard adjustment of the floating piece.
+#[derive(Clone, Copy)]
+enum Nudge {
+    /// By whole pixels.
+    Move(i32, i32),
+    /// Around the pivot, in degrees (clockwise when positive).
+    Turn(f32),
+}
+
 /// An in-progress interaction with the canvas.
 enum Gesture {
     Stroke {
@@ -717,8 +726,9 @@ impl PaintApp {
             self.reset_view();
         }
         // Arrow keys move the floating piece (or pick up the selection and
-        // move it) a pixel at a time, ten with Shift. Key repeat counts.
-        let nudges: Vec<[i32; 2]> = ctx.input(|i| {
+        // move it) a pixel at a time; with Shift they turn it by a degree.
+        // Key repeat counts.
+        let nudges: Vec<Nudge> = ctx.input(|i| {
             i.events
                 .iter()
                 .filter_map(|e| match e {
@@ -728,21 +738,26 @@ impl PaintApp {
                         modifiers,
                         ..
                     } => {
-                        let step = if modifiers.shift { 10 } else { 1 };
-                        match key {
-                            Key::ArrowLeft => Some([-step, 0]),
-                            Key::ArrowRight => Some([step, 0]),
-                            Key::ArrowUp => Some([0, -step]),
-                            Key::ArrowDown => Some([0, step]),
-                            _ => None,
-                        }
+                        let (dx, dy) = match key {
+                            Key::ArrowLeft => (-1, 0),
+                            Key::ArrowRight => (1, 0),
+                            Key::ArrowUp => (0, -1),
+                            Key::ArrowDown => (0, 1),
+                            _ => return None,
+                        };
+                        Some(if modifiers.shift {
+                            // Right and down turn clockwise.
+                            Nudge::Turn((dx + dy) as f32)
+                        } else {
+                            Nudge::Move(dx, dy)
+                        })
                     }
                     _ => None,
                 })
                 .collect()
         });
-        for [dx, dy] in nudges {
-            self.nudge(dx, dy);
+        for nudge in nudges {
+            self.nudge(nudge);
         }
         let (enter, escape, delete) = ctx.input(|i| {
             (
@@ -2397,14 +2412,17 @@ impl PaintApp {
         }
     }
 
-    /// Moves the floating piece by whole pixels, picking up the selection
-    /// first if nothing floats yet.
-    fn nudge(&mut self, dx: i32, dy: i32) {
+    /// Fine-tunes the floating piece, picking up the selection first if
+    /// nothing floats yet.
+    fn nudge(&mut self, nudge: Nudge) {
         if self.floating.is_none() && !self.lift_selection() {
             return;
         }
         if let Some(f) = &mut self.floating {
-            f.nudge(dx, dy);
+            match nudge {
+                Nudge::Move(dx, dy) => f.nudge(dx, dy),
+                Nudge::Turn(degrees) => f.nudge_rotation(degrees),
+            }
         }
     }
 
@@ -2480,7 +2498,7 @@ impl PaintApp {
             self.transform_by(m);
         }
         if let Some([dx, dy]) = nudged {
-            self.nudge(dx, dy);
+            self.nudge(Nudge::Move(dx, dy));
         }
     }
 

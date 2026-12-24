@@ -154,6 +154,21 @@ impl Floating {
         self.center[1] += dy as f32;
     }
 
+    /// Turns the piece around its pivot by a small angle (clockwise when
+    /// positive). Part of the same undo step as a run of nudges.
+    pub fn nudge_rotation(&mut self, degrees: f32) {
+        if self.changing.is_none() {
+            self.changing = Some(self.pose());
+        }
+        let fixed = self.frame().pivot_point();
+        self.set_matrix(canvas::mat_mul(
+            canvas::rotation(degrees.to_radians()),
+            self.matrix,
+        ));
+        let v = canvas::mat_apply(self.matrix, self.pivot);
+        self.center = [fixed[0] - v[0], fixed[1] - v[1]];
+    }
+
     /// …and when that's done: the change becomes one undo step.
     pub fn end_change(&mut self) {
         if let Some(before) = self.changing.take()
@@ -655,6 +670,19 @@ mod tests {
         f.nudge(1, 0);
         f.nudge(0, -10);
         assert_eq!((f.x(), f.y()), (x + 2, y - 10));
+        // Small turns join the same step, and keep the pivot (here the
+        // center) in place.
+        let center = f.center;
+        f.nudge_rotation(1.0);
+        f.nudge_rotation(1.0);
+        f.nudge_rotation(-2.0);
+        assert_eq!(f.center, center);
+        assert!(
+            f.matrix
+                .iter()
+                .zip(IDENTITY)
+                .all(|(a, b)| (a - b).abs() < 1e-5)
+        );
         // A drag after the nudges is a step of its own.
         f.begin_change();
         f.center[0] += 100.0;

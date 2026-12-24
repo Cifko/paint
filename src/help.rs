@@ -247,7 +247,7 @@ fn mouse_help(ui: &mut egui::Ui, settings: &Settings) {
         "Enter, or a click outside it,",
         (
             "Arrow keys:",
-            "move it one pixel at a time, ten with Shift.",
+            "move it one pixel at a time; with Shift they turn it by 1°.",
         ),
     );
 }
@@ -287,7 +287,7 @@ fn keyboard_help(ui: &mut egui::Ui, settings: &Settings) {
                     ("Delete the selection", "Delete".to_owned()),
                     ("Place / cancel a moved piece", "Enter / Esc".to_owned()),
                     (
-                        "Move a piece by 1 px / 10 px",
+                        "Move a piece by 1 px / turn it by 1°",
                         "Arrows / Shift+Arrows".to_owned(),
                     ),
                 ] {
